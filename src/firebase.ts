@@ -114,3 +114,24 @@ export const ensureUserProfile = async (
   await setDoc(userRef, profileData, { merge: true });
   return profileData;
 };
+
+// Отправка уведомления конкретному сотруднику
+export const sendAppNotification = async (params: {
+  recipientUid: string;
+  projectNum?: string;
+  taskId?: string;
+  type: 'taskAssigned' | 'taskReturned' | 'projectQuestion' | 'readyToSend' | 'system';
+  title: string;
+  body: string;
+}) => {
+  if (!params.recipientUid) return;
+  try {
+    await addDoc(collection(db, 'notifications'), {
+      ...params,
+      read: false,
+      createdAt: new Date().toISOString(),
+    });
+  } catch (e) {
+    console.error('Notification send error:', e);
+  }
+};
