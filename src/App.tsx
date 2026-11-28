@@ -10,19 +10,10 @@ import {
   Search,
   Trash2,
   LogOut,
-  Globe,
-  CheckCircle2,
-  Clock,
-  AlertCircle,
-  ChevronRight,
-  ChevronDown,
-  Save,
   Image as ImageIcon,
-  Send,
   ShieldCheck,
-  Monitor,
-  Link as LinkIcon,
-  X,
+  Bell,
+  CheckCheck,
 } from 'lucide-react';
 import { onAuthStateChanged } from 'firebase/auth';
 import {
@@ -31,9 +22,11 @@ import {
   onSnapshot,
   setDoc,
   deleteDoc,
+  updateDoc,
   query,
   orderBy,
   limit,
+  where,
 } from 'firebase/firestore';
 import {
   auth,
@@ -42,6 +35,7 @@ import {
   ensureUserProfile,
   writeAuditLog,
   compressScreenshotWebP,
+  sendAppNotification,
 } from './firebase';
 import {
   LangCode,
@@ -51,10 +45,12 @@ import {
   ProjectStageCode,
   ProjectCadEnv,
   TaskDailyLog,
+  AppNotification,
 } from './types';
 import { t } from './i18n';
 import { AuthScreen } from './components/AuthScreen';
 import { AdminPanel } from './components/AdminPanel';
+import { WeeklyReports } from './components/WeeklyReports';
 
 export interface ChecklistItem {
   id: string;
@@ -175,19 +171,21 @@ export function App() {
   const [meetings, setMeetings] = useState<MeetingRecord[]>([]);
   const [tasks, setTasks] = useState<EngineeringTask[]>([]);
   const [auditLogs, setAuditLogs] = useState<AuditLogEntry[]>([]);
+  const [notifications, setNotifications] = useState<AppNotification[]>([]);
+  const [notifOpen, setNotifOpen] = useState(false);
+
   const [legacyData, setLegacyData] = useState<{
     projects: any[];
     meetings: any[];
     tasks: any[];
   }>({ projects: [], meetings: [], tasks: [] });
 
-  // Фильтры и выбор
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedProjectId, setSelectedProjectId] = useState<string>('');
   const [selectedTaskId, setSelectedTaskId] = useState<string>('');
   const [previewImage, setPreviewImage] = useState<string | null>(null);
 
-  // Формы создания
+  // Формы создания проекта
   const [newProjectOpen, setNewProjectOpen] = useState(false);
   const [pNum, setPNum] = useState('');
   const [pName, setPName] = useState('');
@@ -197,7 +195,6 @@ export function App() {
   const [pRevitVer, setPRevitVer] = useState('2024');
   const [pRespUid, setPRespUid] = useState('');
   const [pCoordUid, setPCoordUid] = useState('');
-
   const [newCheckItem, setNewCheckItem] = useState('');
 
   // Форма встречи
@@ -219,12 +216,11 @@ export function App() {
   const [tDueDate, setTDueDate] = useState(todayFormatted());
   const [tDesc, setTDesc] = useState('');
 
-  // Форма ежедневного отчёта внутри задачи
+  // Дневной отчёт внутри задачи
   const [logTime, setLogTime] = useState('');
   const [logWork, setLogWork] = useState('');
   const [logMasterplanShots, setLogMasterplanShots] = useState<string[]>([]);
 
-  // 1. Слушаем авторизацию Firebase
   useEffect(() => {
     const unsub = onAuthStateChanged(auth, async (fbUser) => {
       if (!fbUser) {
@@ -240,12 +236,10 @@ export function App() {
     return () => unsub();
   }, []);
 
-  // 2. Проверяем наличие старых локальных данных IndexedDB
   useEffect(() => {
     readLegacyIndexedDB().then((res) => setLegacyData(res));
   }, []);
 
-  // 3. Подписка на профиль текущего пользователя
   useEffect(() => {
     if (!firebaseUid) return;
     const unsub = onSnapshot(doc(db, 'users', firebaseUid), (snap) => {
@@ -256,11 +250,10 @@ export function App() {
     return () => unsub();
   }, [firebaseUid]);
 
-  // 4. Подписка на все коллекции Firestore после одобрения
   const isApproved = currentUser && (currentUser.role === 'user' || currentUser.role === 'admin');
 
   useEffect(() => {
-    if (!isApproved) return;
+    if (!isApproved || !firebaseUid) return;
 
     const unsubUsers = onSnapshot(collection(db, 'users'), (snap) => {
       setUsers(snap.docs.map((d) => d.data() as UserProfile));
@@ -295,14 +288,26 @@ export function App() {
       setAuditLogs(snap.docs.map((d) => ({ id: d.id, ...d.data() } as AuditLogEntry)));
     });
 
+    const qNotifs = query(
+      collection(db, 'notifications'),
+      where('recipientUid', '==', firebaseUid),
+      limit(40)
+    );
+    const unsubNotifs = onSnapshot(qNotifs, (snap) => {
+      const list = snap.docs.map((d) => ({ id: d.id, ...d.data() } as AppNotification));
+      list.sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
+      setNotifications(list);
+    });
+
     return () => {
       unsubUsers();
       unsubProjects();
       unsubMeetings();
       unsubTasks();
       unsubLogs();
+      unsubNotifs();
     };
-  }, [isApproved]);
+  }, [isApproved, firebaseUid]);
 
   const approvedUsers = useMemo(
     () => users.filter((u) => u.role === 'user' || u.role === 'admin'),
@@ -314,7 +319,17 @@ export function App() {
     [users]
   );
 
-  // Миграция старых данных из IndexedDB в Firestore
+  const unreadNotifsCount = useMemo(
+    () => notifications.filter((n) => !n.read).length,
+    [notifications]
+  );
+
+  const handleMarkAllNotifsRead = async () => {
+    for (const n of notifications.filter((item) => !item.read)) {
+      await updateDoc(doc(db, 'notifications', n.id), { read: true });
+    }
+  };
+
   const handleMigrateLocalData = async () => {
     if (!currentUser) return;
     let count = 0;
@@ -376,7 +391,6 @@ export function App() {
     setLegacyData({ projects: [], meetings: [], tasks: [] });
   };
 
-  // Создание проекта
   const handleCreateProject = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!currentUser || !pNum.trim()) return;
@@ -440,7 +454,6 @@ export function App() {
     }
   };
 
-  // Создание встречи
   const handleCreateMeeting = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!currentUser || !mTitle.trim()) return;
@@ -469,7 +482,6 @@ export function App() {
     setMDecisions('');
   };
 
-  // Создание задачи (Блок 1)
   const handleCreateTask = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!currentUser || !tTitle.trim()) return;
@@ -529,6 +541,17 @@ export function App() {
       details: `Исполнитель: ${newTask.assigneeName}, Приоритет: P${newTask.priority}`,
     });
 
+    if (assignee.uid !== currentUser.uid) {
+      await sendAppNotification({
+        recipientUid: assignee.uid,
+        projectNum: newTask.projectNum,
+        taskId: id,
+        type: 'taskAssigned',
+        title: `Новая задача по #${newTask.projectNum} (P${newTask.priority})`,
+        body: `${currentUser.fullName || currentUser.email} назначил вам: «${newTask.title}»`,
+      });
+    }
+
     setSelectedTaskId(id);
     setNewTaskOpen(false);
     setTTitle('');
@@ -554,7 +577,6 @@ export function App() {
     }
   };
 
-  // Загрузка скриншота с автоматическим сжатием в WebP
   const handleScreenshotUpload = async (
     files: FileList | null,
     onDone: (compressedUrls: string[]) => void
@@ -576,7 +598,6 @@ export function App() {
     onDone(urls);
   };
 
-  // Добавление ежедневного отчёта в задачу
   const handleAddDailyLog = async (task: EngineeringTask) => {
     if (!currentUser || (!logWork.trim() && !logTime.trim())) return;
     const entry: TaskDailyLog = {
@@ -607,7 +628,6 @@ export function App() {
     setLogMasterplanShots([]);
   };
 
-  // Экран загрузки
   if (!authReady) {
     return (
       <div className="min-h-screen bg-slate-100 flex items-center justify-center text-xs font-semibold text-slate-500">
@@ -616,7 +636,6 @@ export function App() {
     );
   }
 
-  // Если не вошёл или ожидает одобрения админа
   if (!firebaseUid || !currentUser || currentUser.role === 'pending') {
     return <AuthScreen lang={lang} setLang={setLang} pendingProfile={currentUser} />;
   }
@@ -649,7 +668,6 @@ export function App() {
             </div>
           </div>
 
-          {/* Навигация */}
           <nav className="flex items-center gap-1 overflow-x-auto py-1">
             {[
               { id: 'overview', label: t(lang, 'tabOverview'), icon: CalendarIcon },
@@ -684,8 +702,66 @@ export function App() {
             })}
           </nav>
 
-          {/* Правая часть: язык + профиль + выход */}
-          <div className="flex items-center gap-2 shrink-0">
+          {/* Правая часть: колокольчик + язык + профиль + выход */}
+          <div className="flex items-center gap-2 shrink-0 relative">
+            {/* Колокольчик уведомлений */}
+            <button
+              type="button"
+              onClick={() => setNotifOpen(!notifOpen)}
+              className="relative p-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 transition-colors"
+            >
+              <Bell size={15} />
+              {unreadNotifsCount > 0 && (
+                <span className="absolute -top-1 -right-1 bg-rose-600 text-white text-[10px] font-extrabold w-4 h-4 rounded-full flex items-center justify-center">
+                  {unreadNotifsCount}
+                </span>
+              )}
+            </button>
+
+            {notifOpen && (
+              <div className="absolute top-12 right-0 w-80 bg-white text-slate-900 rounded-2xl border border-slate-200 shadow-2xl z-50 overflow-hidden text-xs">
+                <div className="px-3.5 py-2.5 bg-slate-50 border-b border-slate-200 flex items-center justify-between">
+                  <span className="font-bold text-slate-800">Уведомления ({unreadNotifsCount})</span>
+                  {unreadNotifsCount > 0 && (
+                    <button
+                      type="button"
+                      onClick={handleMarkAllNotifsRead}
+                      className="text-indigo-600 hover:underline font-semibold flex items-center gap-1"
+                    >
+                      <CheckCheck size={13} /> Прочитать все
+                    </button>
+                  )}
+                </div>
+                <div className="max-h-72 overflow-y-auto divide-y divide-slate-100">
+                  {notifications.length === 0 ? (
+                    <div className="p-6 text-center text-slate-400">Новых уведомлений нет.</div>
+                  ) : (
+                    notifications.map((n) => (
+                      <div
+                        key={n.id}
+                        onClick={async () => {
+                          if (!n.read) {
+                            await updateDoc(doc(db, 'notifications', n.id), { read: true });
+                          }
+                          if (n.taskId) {
+                            setSelectedTaskId(n.taskId);
+                            setActiveTab('tasks');
+                          }
+                          setNotifOpen(false);
+                        }}
+                        className={`p-3 cursor-pointer hover:bg-slate-50 ${
+                          !n.read ? 'bg-indigo-50/60' : ''
+                        }`}
+                      >
+                        <div className="font-bold text-slate-900">{n.title}</div>
+                        <div className="text-slate-600 mt-0.5">{n.body}</div>
+                      </div>
+                    ))
+                  )}
+                </div>
+              </div>
+            )}
+
             <div className="flex items-center bg-slate-800 rounded-lg p-0.5">
               {(['ru', 'he', 'en'] as LangCode[]).map((code) => (
                 <button
@@ -938,10 +1014,9 @@ export function App() {
           </div>
         )}
 
-        {/* 3. СТАТУС ПРОЕКТА (Этап 2: Стадии SR-W(WR), Revit/AutoCAD, Ответственный, Координатор) */}
+        {/* 3. СТАТУС ПРОЕКТА */}
         {activeTab === 'projects' && (
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
-            {/* Левая колонка: список проектов */}
             <div className="lg:col-span-4 space-y-3">
               <div className="bg-white p-3 rounded-xl border border-slate-200 space-y-2">
                 <div className="flex items-center gap-2">
@@ -1109,7 +1184,6 @@ export function App() {
               </div>
             </div>
 
-            {/* Правая колонка: карточка выбранного проекта */}
             <div className="lg:col-span-8">
               {!activeProject ? (
                 <div className="bg-white rounded-xl border border-slate-200 p-10 text-center text-xs text-slate-400">
@@ -1157,7 +1231,6 @@ export function App() {
                     )}
                   </div>
 
-                  {/* Паспорт параметров SUP */}
                   <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-3 bg-slate-50 p-3.5 rounded-xl border border-slate-200/80">
                     <div>
                       <label className="block text-[11px] font-semibold text-slate-500 mb-1">
@@ -1311,7 +1384,6 @@ export function App() {
                     </div>
                   </div>
 
-                  {/* Общие исходные данные по проекту */}
                   <div>
                     <label className="block font-bold text-slate-700 mb-1">
                       Общая информация и вводные по проекту
@@ -1327,7 +1399,6 @@ export function App() {
                     />
                   </div>
 
-                  {/* Чек-лист проекта */}
                   <div className="space-y-2">
                     <div className="font-bold text-slate-800">
                       Чек-лист и этапы выполнения ({(activeProject.checklist || []).filter((c) => c.done).length}/
@@ -1423,10 +1494,9 @@ export function App() {
           </div>
         )}
 
-        {/* 4. ЗАДАЧИ КОМАНДЫ (4 БЛОКА: Постановка -> Выполнение -> Проверка -> Отправка) */}
+        {/* 4. ЗАДАЧИ КОМАНДЫ */}
         {activeTab === 'tasks' && (
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
-            {/* Левая колонка: список задач */}
             <div className="lg:col-span-4 space-y-3">
               <div className="bg-white p-3 rounded-xl border border-slate-200 flex items-center justify-between">
                 <span className="font-bold text-xs text-slate-700">Задачи ({tasks.length})</span>
@@ -1461,7 +1531,7 @@ export function App() {
                     required
                     value={tTitle}
                     onChange={(e) => setTTitle(e.target.value)}
-                    placeholder="Название задачи (например: Перенос стояка S7 на 10 см)"
+                    placeholder="Название задачи..."
                     className="w-full px-2.5 py-1.5 border border-slate-300 rounded-lg"
                   />
                   <div className="grid grid-cols-2 gap-2">
@@ -1581,7 +1651,6 @@ export function App() {
               </div>
             </div>
 
-            {/* Правая колонка: 4 Блока задачи */}
             <div className="lg:col-span-8">
               {!activeTask ? (
                 <div className="bg-white rounded-xl border border-slate-200 p-10 text-center text-xs text-slate-400">
@@ -1589,7 +1658,7 @@ export function App() {
                 </div>
               ) : (
                 <div className="space-y-4 text-xs">
-                  {/* БЛОК 1: ПОСТАНОВКА */}
+                  {/* БЛОК 1 */}
                   <div className="bg-white rounded-xl border border-slate-200 p-4 space-y-3">
                     <div className="flex items-center justify-between border-b border-slate-100 pb-2">
                       <span className="font-extrabold text-indigo-700 uppercase text-[11px]">
@@ -1628,7 +1697,7 @@ export function App() {
                     </div>
                   </div>
 
-                  {/* БЛОК 2: ВЫПОЛНЕНИЕ И ЕЖЕДНЕВНЫЕ ОТЧЁТЫ */}
+                  {/* БЛОК 2 */}
                   <div className="bg-white rounded-xl border border-slate-200 p-4 space-y-3">
                     <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-2">
                       <span className="font-extrabold text-emerald-700 uppercase text-[11px]">
@@ -1636,17 +1705,28 @@ export function App() {
                       </span>
                       <select
                         value={activeTask.status}
-                        onChange={(e) =>
-                          updateTask(
+                        onChange={async (e) => {
+                          const val = e.target.value as any;
+                          await updateTask(
                             activeTask,
                             {
-                              status: e.target.value as any,
+                              status: val,
                               completedDate:
-                                e.target.value === 'выполнено' ? todayFormatted() : activeTask.completedDate,
+                                val === 'выполнено' ? todayFormatted() : activeTask.completedDate,
                             },
-                            `Изменил статус задачи «${activeTask.title}» на «${e.target.value}»`
-                          )
-                        }
+                            `Изменил статус задачи «${activeTask.title}» на «${val}»`
+                          );
+                          if (val === 'выполнено' && activeTask.reviewerUid !== currentUser.uid) {
+                            await sendAppNotification({
+                              recipientUid: activeTask.reviewerUid,
+                              projectNum: activeTask.projectNum,
+                              taskId: activeTask.id,
+                              type: 'readyToSend',
+                              title: `Задача готова к проверке (#${activeTask.projectNum})`,
+                              body: `${currentUser.fullName || currentUser.email} завершил: «${activeTask.title}»`,
+                            });
+                          }
+                        }}
                         className="px-2.5 py-1 rounded-lg border border-slate-300 font-bold"
                       >
                         <option value="в работе">В работе</option>
@@ -1656,7 +1736,6 @@ export function App() {
                       </select>
                     </div>
 
-                    {/* Форма добавления отчёта за день */}
                     <div className="bg-slate-50 p-3 rounded-xl border border-slate-200 space-y-2">
                       <div className="font-bold text-slate-700">
                         Добавить запись о работе за сегодня ({todayFormatted()})
@@ -1715,7 +1794,6 @@ export function App() {
                       )}
                     </div>
 
-                    {/* История дней работы по задаче */}
                     <div className="space-y-2">
                       {(activeTask.dailyLogs || []).map((dl) => (
                         <div key={dl.id} className="p-2.5 rounded-lg border border-slate-200 bg-white space-y-1.5">
@@ -1746,7 +1824,7 @@ export function App() {
                     </div>
                   </div>
 
-                  {/* БЛОК 3: ПРОВЕРКА */}
+                  {/* БЛОК 3 */}
                   <div className="bg-white rounded-xl border border-slate-200 p-4 space-y-3">
                     <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-2">
                       <span className="font-extrabold text-amber-700 uppercase text-[11px]">
@@ -1754,18 +1832,27 @@ export function App() {
                       </span>
                       <select
                         value={activeTask.reviewStatus}
-                        onChange={(e) => {
+                        onChange={async (e) => {
                           const val = e.target.value as any;
-                          // Если есть замечания — автоматически возвращаем приоритет P0 и статус "в работе"
                           const patch: Partial<EngineeringTask> =
                             val === 'есть замечания'
                               ? { reviewStatus: val, status: 'в работе', priority: 0 }
                               : { reviewStatus: val };
-                          updateTask(
+                          await updateTask(
                             activeTask,
                             patch,
                             `Проверка задачи «${activeTask.title}»: ${val}`
                           );
+                          if (val === 'есть замечания' && activeTask.assigneeUid !== currentUser.uid) {
+                            await sendAppNotification({
+                              recipientUid: activeTask.assigneeUid,
+                              projectNum: activeTask.projectNum,
+                              taskId: activeTask.id,
+                              type: 'taskReturned',
+                              title: `Возврат с замечаниями P0 (#${activeTask.projectNum})`,
+                              body: `Проверяющий вернул задачу «${activeTask.title}» на доработку.`,
+                            });
+                          }
                         }}
                         className="px-2.5 py-1 rounded-lg border border-slate-300 font-bold"
                       >
@@ -1783,7 +1870,7 @@ export function App() {
                     />
                   </div>
 
-                  {/* БЛОК 4: ОТПРАВКА ДОКУМЕНТОВ */}
+                  {/* БЛОК 4 */}
                   <div className="bg-white rounded-xl border border-slate-200 p-4 space-y-3">
                     <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-2">
                       <span className="font-extrabold text-sky-700 uppercase text-[11px]">
@@ -1823,49 +1910,8 @@ export function App() {
           </div>
         )}
 
-        {/* 5. ЕЖЕНЕДЕЛЬНЫЙ ОТЧЁТ */}
-        {activeTab === 'reports' && (
-          <div className="bg-white rounded-xl border border-slate-200 p-5 space-y-4 text-xs">
-            <div className="flex items-center justify-between">
-              <h2 className="font-bold text-base text-slate-900">
-                Сводный отчёт по выполнению задач команды
-              </h2>
-              <button
-                type="button"
-                onClick={() => window.print()}
-                className="bg-slate-900 text-white px-3 py-1.5 rounded-lg font-bold"
-              >
-                Печать / PDF
-              </button>
-            </div>
-            <div className="overflow-x-auto">
-              <table className="w-full text-left border-collapse">
-                <thead>
-                  <tr className="bg-slate-50 border-b border-slate-200 text-[11px] uppercase text-slate-500">
-                    <th className="p-2.5">Проект</th>
-                    <th className="p-2.5">Задача</th>
-                    <th className="p-2.5">Исполнитель</th>
-                    <th className="p-2.5">Статус</th>
-                    <th className="p-2.5">Проверка</th>
-                    <th className="p-2.5">Отправка</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100">
-                  {tasks.map((tk) => (
-                    <tr key={tk.id}>
-                      <td className="p-2.5 font-bold text-indigo-700">#{tk.projectNum}</td>
-                      <td className="p-2.5 font-semibold text-slate-800">{tk.title}</td>
-                      <td className="p-2.5">{tk.assigneeName}</td>
-                      <td className="p-2.5">{tk.status}</td>
-                      <td className="p-2.5">{tk.reviewStatus}</td>
-                      <td className="p-2.5">{tk.sendStatus}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          </div>
-        )}
+        {/* 5. ЕЖЕНЕДЕЛЬНЫЕ ОТЧЁТЫ */}
+        {activeTab === 'reports' && <WeeklyReports lang={lang} tasks={tasks} users={users} />}
 
         {/* 6. КОМАНДА И АДМИН-ПАНЕЛЬ */}
         {activeTab === 'admin' && (
@@ -1880,7 +1926,6 @@ export function App() {
         )}
       </main>
 
-      {/* Модалка просмотра скриншота */}
       {previewImage && (
         <div
           onClick={() => setPreviewImage(null)}
