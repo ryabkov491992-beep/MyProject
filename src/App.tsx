@@ -10,7 +10,6 @@ import {
   Search,
   Trash2,
   LogOut,
-  Image as ImageIcon,
   ShieldCheck,
   Bell,
   CheckCheck,
@@ -34,8 +33,6 @@ import {
   signOut,
   ensureUserProfile,
   writeAuditLog,
-  compressScreenshotWebP,
-  sendAppNotification,
 } from './firebase';
 import {
   LangCode,
@@ -44,13 +41,13 @@ import {
   AuditLogEntry,
   ProjectStageCode,
   ProjectCadEnv,
-  TaskDailyLog,
   AppNotification,
 } from './types';
 import { t } from './i18n';
 import { AuthScreen } from './components/AuthScreen';
 import { AdminPanel } from './components/AdminPanel';
 import { WeeklyReports } from './components/WeeklyReports';
+import { TasksModule } from './components/TasksModule';
 
 export interface ChecklistItem {
   id: string;
@@ -204,22 +201,6 @@ export function App() {
   const [mTitle, setMTitle] = useState('');
   const [mParticipants, setMParticipants] = useState('');
   const [mDecisions, setMDecisions] = useState('');
-
-  // Форма задачи
-  const [newTaskOpen, setNewTaskOpen] = useState(false);
-  const [tTitle, setTTitle] = useState('');
-  const [tProjId, setTProjId] = useState('');
-  const [tAssigneeUid, setTAssigneeUid] = useState('');
-  const [tReviewerUid, setTReviewerUid] = useState('');
-  const [tSenderUid, setTSenderUid] = useState('');
-  const [tPriority, setTPriority] = useState<number>(2);
-  const [tDueDate, setTDueDate] = useState(todayFormatted());
-  const [tDesc, setTDesc] = useState('');
-
-  // Дневной отчёт внутри задачи
-  const [logTime, setLogTime] = useState('');
-  const [logWork, setLogWork] = useState('');
-  const [logMasterplanShots, setLogMasterplanShots] = useState<string[]>([]);
 
   useEffect(() => {
     const unsub = onAuthStateChanged(auth, async (fbUser) => {
@@ -482,152 +463,6 @@ export function App() {
     setMDecisions('');
   };
 
-  const handleCreateTask = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!currentUser || !tTitle.trim()) return;
-    const proj = projects.find((p) => p.id === tProjId) || projects[0];
-    const assignee = approvedUsers.find((u) => u.uid === tAssigneeUid) || currentUser;
-    const reviewer = approvedUsers.find((u) => u.uid === tReviewerUid) || currentUser;
-    const sender = approvedUsers.find((u) => u.uid === tSenderUid) || currentUser;
-
-    const id = `task_${Date.now()}`;
-    const newTask: EngineeringTask = {
-      id,
-      title: tTitle.trim(),
-      projectId: proj?.id || '',
-      projectNum: proj?.number || '—',
-      projectStage: proj?.stage || 'WR',
-      description: tDesc.trim(),
-      linkedChecklistIndices: [],
-      linkedMeetingIds: [],
-      projectGeneralInfo: proj?.generalNotes || '',
-      priority: Number(tPriority) || 1,
-      dueDate: tDueDate,
-      assigneeUid: assignee.uid,
-      assigneeName: assignee.fullName || assignee.email,
-
-      status: 'в работе',
-      completedDate: '',
-      workDates: [todayFormatted()],
-      links: [],
-      workFileNote: '',
-      workFileScreenshots: [],
-      readyForHandover: '',
-      dailyLogs: [],
-
-      reviewerUid: reviewer.uid,
-      reviewerName: reviewer.fullName || reviewer.email,
-      reviewStatus: 'в работе',
-      reviewRemarks: '',
-      reviewScreenshots: [],
-
-      sendStatus: 'в работе',
-      senderUid: sender.uid,
-      senderName: sender.fullName || sender.email,
-      sendInfo: '',
-      sentDate: '',
-
-      createdAt: new Date().toISOString(),
-      updatedAt: new Date().toISOString(),
-    };
-
-    await setDoc(doc(db, 'tasks', id), newTask);
-    await writeAuditLog({
-      actorUid: currentUser.uid,
-      actorName: currentUser.fullName || currentUser.email,
-      actorPc: currentUser.pcNumber,
-      projectNum: newTask.projectNum,
-      action: `Поставил задачу «${newTask.title}»`,
-      details: `Исполнитель: ${newTask.assigneeName}, Приоритет: P${newTask.priority}`,
-    });
-
-    if (assignee.uid !== currentUser.uid) {
-      await sendAppNotification({
-        recipientUid: assignee.uid,
-        projectNum: newTask.projectNum,
-        taskId: id,
-        type: 'taskAssigned',
-        title: `Новая задача по #${newTask.projectNum} (P${newTask.priority})`,
-        body: `${currentUser.fullName || currentUser.email} назначил вам: «${newTask.title}»`,
-      });
-    }
-
-    setSelectedTaskId(id);
-    setNewTaskOpen(false);
-    setTTitle('');
-    setTDesc('');
-  };
-
-  const updateTask = async (task: EngineeringTask, patch: Partial<EngineeringTask>, logAction?: string) => {
-    if (!currentUser) return;
-    const updated: EngineeringTask = {
-      ...task,
-      ...patch,
-      updatedAt: new Date().toISOString(),
-    };
-    await setDoc(doc(db, 'tasks', task.id), updated, { merge: true });
-    if (logAction) {
-      await writeAuditLog({
-        actorUid: currentUser.uid,
-        actorName: currentUser.fullName || currentUser.email,
-        actorPc: currentUser.pcNumber,
-        projectNum: task.projectNum,
-        action: logAction,
-      });
-    }
-  };
-
-  const handleScreenshotUpload = async (
-    files: FileList | null,
-    onDone: (compressedUrls: string[]) => void
-  ) => {
-    if (!files || files.length === 0) return;
-    const urls: string[] = [];
-    for (let i = 0; i < files.length; i++) {
-      const file = files[i];
-      const rawDataUrl = await new Promise<string>((resolve) => {
-        const reader = new FileReader();
-        reader.onload = () => resolve(String(reader.result || ''));
-        reader.readAsDataURL(file);
-      });
-      if (rawDataUrl) {
-        const compressed = await compressScreenshotWebP(rawDataUrl);
-        urls.push(compressed);
-      }
-    }
-    onDone(urls);
-  };
-
-  const handleAddDailyLog = async (task: EngineeringTask) => {
-    if (!currentUser || (!logWork.trim() && !logTime.trim())) return;
-    const entry: TaskDailyLog = {
-      id: `log_${Date.now()}`,
-      date: todayFormatted(),
-      authorUid: currentUser.uid,
-      authorName: currentUser.fullName || currentUser.email,
-      timeSpent: logTime.trim() || '1 ч',
-      timeScreenshots: [],
-      workDone: logWork.trim(),
-      masterplanScreenshots: logMasterplanShots,
-      createdAt: new Date().toISOString(),
-    };
-    const nextWorkDates = task.workDates.includes(entry.date)
-      ? task.workDates
-      : [...task.workDates, entry.date];
-
-    await updateTask(
-      task,
-      {
-        dailyLogs: [entry, ...(task.dailyLogs || [])],
-        workDates: nextWorkDates,
-      },
-      `Добавил дневной отчёт по задаче «${task.title}» (${entry.timeSpent})`
-    );
-    setLogTime('');
-    setLogWork('');
-    setLogMasterplanShots([]);
-  };
-
   if (!authReady) {
     return (
       <div className="min-h-screen bg-slate-100 flex items-center justify-center text-xs font-semibold text-slate-500">
@@ -641,7 +476,6 @@ export function App() {
   }
 
   const activeProject = projects.find((p) => p.id === selectedProjectId) || projects[0];
-  const activeTask = tasks.find((tk) => tk.id === selectedTaskId) || tasks[0];
 
   const filteredProjects = projects.filter(
     (p) =>
@@ -704,7 +538,6 @@ export function App() {
 
           {/* Правая часть: колокольчик + язык + профиль + выход */}
           <div className="flex items-center gap-2 shrink-0 relative">
-            {/* Колокольчик уведомлений */}
             <button
               type="button"
               onClick={() => setNotifOpen(!notifOpen)}
@@ -1496,418 +1329,17 @@ export function App() {
 
         {/* 4. ЗАДАЧИ КОМАНДЫ */}
         {activeTab === 'tasks' && (
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
-            <div className="lg:col-span-4 space-y-3">
-              <div className="bg-white p-3 rounded-xl border border-slate-200 flex items-center justify-between">
-                <span className="font-bold text-xs text-slate-700">Задачи ({tasks.length})</span>
-                <button
-                  type="button"
-                  onClick={() => setNewTaskOpen(!newTaskOpen)}
-                  className="bg-indigo-600 hover:bg-indigo-700 text-white px-3 py-1.5 rounded-lg text-xs font-bold flex items-center gap-1"
-                >
-                  <Plus size={14} /> Новая задача
-                </button>
-              </div>
-
-              {newTaskOpen && (
-                <form
-                  onSubmit={handleCreateTask}
-                  className="bg-white p-3.5 rounded-xl border border-indigo-200 space-y-2.5 text-xs shadow-sm"
-                >
-                  <div className="font-bold text-indigo-900">Постановка задачи</div>
-                  <select
-                    value={tProjId}
-                    onChange={(e) => setTProjId(e.target.value)}
-                    className="w-full px-2.5 py-1.5 border border-slate-300 rounded-lg font-semibold"
-                  >
-                    {projects.map((p) => (
-                      <option key={p.id} value={p.id}>
-                        #{p.number} — {p.name} ({p.stage})
-                      </option>
-                    ))}
-                  </select>
-                  <input
-                    type="text"
-                    required
-                    value={tTitle}
-                    onChange={(e) => setTTitle(e.target.value)}
-                    placeholder="Название задачи..."
-                    className="w-full px-2.5 py-1.5 border border-slate-300 rounded-lg"
-                  />
-                  <div className="grid grid-cols-2 gap-2">
-                    <div>
-                      <label className="block text-[10px] text-slate-500 mb-0.5">Исполнитель</label>
-                      <select
-                        value={tAssigneeUid}
-                        onChange={(e) => setTAssigneeUid(e.target.value)}
-                        className="w-full px-2 py-1.5 border border-slate-300 rounded-lg"
-                      >
-                        <option value="">Я ({currentUser.fullName || 'Текущий'})</option>
-                        {approvedUsers.map((u) => (
-                          <option key={u.uid} value={u.uid}>
-                            {u.fullName || u.email}
-                          </option>
-                        ))}
-                      </select>
-                    </div>
-                    <div>
-                      <label className="block text-[10px] text-slate-500 mb-0.5">Проверяющий</label>
-                      <select
-                        value={tReviewerUid}
-                        onChange={(e) => setTReviewerUid(e.target.value)}
-                        className="w-full px-2 py-1.5 border border-slate-300 rounded-lg"
-                      >
-                        <option value="">Я ({currentUser.fullName || 'Текущий'})</option>
-                        {approvedUsers.map((u) => (
-                          <option key={u.uid} value={u.uid}>
-                            {u.fullName || u.email}
-                          </option>
-                        ))}
-                      </select>
-                    </div>
-                  </div>
-                  <div className="grid grid-cols-2 gap-2">
-                    <div>
-                      <label className="block text-[10px] text-slate-500 mb-0.5">Приоритет (0=Срочно)</label>
-                      <input
-                        type="number"
-                        min={0}
-                        max={10}
-                        value={tPriority}
-                        onChange={(e) => setTPriority(Number(e.target.value))}
-                        className="w-full px-2 py-1.5 border border-slate-300 rounded-lg"
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-[10px] text-slate-500 mb-0.5">Срок (ДД/ММ/ГГГГ)</label>
-                      <input
-                        type="text"
-                        value={tDueDate}
-                        onChange={(e) => setTDueDate(e.target.value)}
-                        className="w-full px-2 py-1.5 border border-slate-300 rounded-lg"
-                      />
-                    </div>
-                  </div>
-                  <textarea
-                    rows={2}
-                    value={tDesc}
-                    onChange={(e) => setTDesc(e.target.value)}
-                    placeholder="Подробное описание задачи..."
-                    className="w-full px-2.5 py-1.5 border border-slate-300 rounded-lg"
-                  />
-                  <button
-                    type="submit"
-                    className="w-full bg-indigo-600 hover:bg-indigo-700 text-white py-1.5 rounded-lg font-bold"
-                  >
-                    Создать задачу
-                  </button>
-                </form>
-              )}
-
-              <div className="space-y-1.5 max-h-[70vh] overflow-y-auto">
-                {tasks.map((tk) => {
-                  const selected = activeTask?.id === tk.id;
-                  return (
-                    <div
-                      key={tk.id}
-                      onClick={() => setSelectedTaskId(tk.id)}
-                      className={`p-3 rounded-xl border cursor-pointer text-xs transition-all ${
-                        selected
-                          ? 'bg-indigo-50/90 border-indigo-400 shadow-xs'
-                          : 'bg-white border-slate-200 hover:border-slate-300'
-                      }`}
-                    >
-                      <div className="flex items-center justify-between gap-1.5">
-                        <div className="flex items-center gap-1.5">
-                          <span
-                            className={`px-1.5 py-0.5 rounded font-extrabold text-[10px] ${
-                              tk.priority === 0
-                                ? 'bg-rose-600 text-white'
-                                : 'bg-slate-200 text-slate-800'
-                            }`}
-                          >
-                            P{tk.priority}
-                          </span>
-                          <span className="font-bold text-indigo-700">#{tk.projectNum}</span>
-                        </div>
-                        <span
-                          className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
-                            tk.status === 'выполнено'
-                              ? 'bg-emerald-100 text-emerald-800'
-                              : 'bg-amber-100 text-amber-800'
-                          }`}
-                        >
-                          {tk.status}
-                        </span>
-                      </div>
-                      <div className="font-bold text-slate-900 mt-1">{tk.title}</div>
-                      <div className="flex items-center justify-between text-[11px] text-slate-500 mt-1.5">
-                        <span>Исп: {tk.assigneeName}</span>
-                        <span>Срок: {tk.dueDate}</span>
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-            </div>
-
-            <div className="lg:col-span-8">
-              {!activeTask ? (
-                <div className="bg-white rounded-xl border border-slate-200 p-10 text-center text-xs text-slate-400">
-                  Выбери задачу слева или создай новую.
-                </div>
-              ) : (
-                <div className="space-y-4 text-xs">
-                  {/* БЛОК 1 */}
-                  <div className="bg-white rounded-xl border border-slate-200 p-4 space-y-3">
-                    <div className="flex items-center justify-between border-b border-slate-100 pb-2">
-                      <span className="font-extrabold text-indigo-700 uppercase text-[11px]">
-                        Блок 1. Постановка задачи • #{activeTask.projectNum} ({activeTask.projectStage})
-                      </span>
-                      <div className="flex items-center gap-2">
-                        <span className="text-slate-500">Приоритет:</span>
-                        <input
-                          type="number"
-                          min={0}
-                          max={10}
-                          value={activeTask.priority}
-                          onChange={(e) =>
-                            updateTask(activeTask, { priority: Number(e.target.value) })
-                          }
-                          className="w-12 px-1.5 py-0.5 border border-slate-300 rounded text-center font-bold"
-                        />
-                      </div>
-                    </div>
-                    <div className="text-sm font-bold text-slate-900">{activeTask.title}</div>
-                    {activeTask.description && (
-                      <div className="bg-slate-50 p-2.5 rounded-lg text-slate-700 whitespace-pre-wrap">
-                        {activeTask.description}
-                      </div>
-                    )}
-                    <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 text-[11px] text-slate-600">
-                      <div>
-                        <b>Исполнитель:</b> {activeTask.assigneeName}
-                      </div>
-                      <div>
-                        <b>Срок:</b> {activeTask.dueDate}
-                      </div>
-                      <div>
-                        <b>Дни работы:</b> {(activeTask.workDates || []).join(', ')}
-                      </div>
-                    </div>
-                  </div>
-
-                  {/* БЛОК 2 */}
-                  <div className="bg-white rounded-xl border border-slate-200 p-4 space-y-3">
-                    <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-2">
-                      <span className="font-extrabold text-emerald-700 uppercase text-[11px]">
-                        Блок 2. Выполнение и отчёты по дням
-                      </span>
-                      <select
-                        value={activeTask.status}
-                        onChange={async (e) => {
-                          const val = e.target.value as any;
-                          await updateTask(
-                            activeTask,
-                            {
-                              status: val,
-                              completedDate:
-                                val === 'выполнено' ? todayFormatted() : activeTask.completedDate,
-                            },
-                            `Изменил статус задачи «${activeTask.title}» на «${val}»`
-                          );
-                          if (val === 'выполнено' && activeTask.reviewerUid !== currentUser.uid) {
-                            await sendAppNotification({
-                              recipientUid: activeTask.reviewerUid,
-                              projectNum: activeTask.projectNum,
-                              taskId: activeTask.id,
-                              type: 'readyToSend',
-                              title: `Задача готова к проверке (#${activeTask.projectNum})`,
-                              body: `${currentUser.fullName || currentUser.email} завершил: «${activeTask.title}»`,
-                            });
-                          }
-                        }}
-                        className="px-2.5 py-1 rounded-lg border border-slate-300 font-bold"
-                      >
-                        <option value="в работе">В работе</option>
-                        <option value="выполнено">Выполнено</option>
-                        <option value="пауза">Пауза</option>
-                        <option value="холд">Холд</option>
-                      </select>
-                    </div>
-
-                    <div className="bg-slate-50 p-3 rounded-xl border border-slate-200 space-y-2">
-                      <div className="font-bold text-slate-700">
-                        Добавить запись о работе за сегодня ({todayFormatted()})
-                      </div>
-                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-                        <input
-                          type="text"
-                          value={logTime}
-                          onChange={(e) => setLogTime(e.target.value)}
-                          placeholder="Время (напр. 3.5 ч)"
-                          className="px-2.5 py-1.5 bg-white border border-slate-300 rounded-lg"
-                        />
-                        <input
-                          type="text"
-                          value={logWork}
-                          onChange={(e) => setLogWork(e.target.value)}
-                          placeholder="Что сделано за день..."
-                          className="sm:col-span-2 px-2.5 py-1.5 bg-white border border-slate-300 rounded-lg"
-                        />
-                      </div>
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <label className="cursor-pointer inline-flex items-center gap-1.5 text-indigo-700 font-semibold hover:underline">
-                          <ImageIcon size={14} />
-                          <span>Прикрепить скриншот мастер-плана (необязательно)</span>
-                          <input
-                            type="file"
-                            accept="image/*"
-                            multiple
-                            className="hidden"
-                            onChange={(e) =>
-                              handleScreenshotUpload(e.target.files, (urls) =>
-                                setLogMasterplanShots((prev) => [...prev, ...urls])
-                              )
-                            }
-                          />
-                        </label>
-                        <button
-                          type="button"
-                          onClick={() => handleAddDailyLog(activeTask)}
-                          className="bg-emerald-600 hover:bg-emerald-700 text-white px-3 py-1.5 rounded-lg font-bold"
-                        >
-                          Записать отчёт
-                        </button>
-                      </div>
-                      {logMasterplanShots.length > 0 && (
-                        <div className="flex gap-2 flex-wrap pt-1">
-                          {logMasterplanShots.map((src, i) => (
-                            <img
-                              key={i}
-                              src={src}
-                              alt="preview"
-                              className="w-16 h-12 object-cover rounded border border-slate-300"
-                            />
-                          ))}
-                        </div>
-                      )}
-                    </div>
-
-                    <div className="space-y-2">
-                      {(activeTask.dailyLogs || []).map((dl) => (
-                        <div key={dl.id} className="p-2.5 rounded-lg border border-slate-200 bg-white space-y-1.5">
-                          <div className="flex items-center justify-between text-[11px]">
-                            <span className="font-bold text-slate-800">
-                              {dl.date} • {dl.authorName}
-                            </span>
-                            <span className="px-2 py-0.5 rounded bg-indigo-50 text-indigo-700 font-bold">
-                              {dl.timeSpent}
-                            </span>
-                          </div>
-                          <div className="text-slate-700">{dl.workDone}</div>
-                          {dl.masterplanScreenshots && dl.masterplanScreenshots.length > 0 && (
-                            <div className="flex gap-2 flex-wrap pt-1">
-                              {dl.masterplanScreenshots.map((img, i) => (
-                                <img
-                                  key={i}
-                                  src={img}
-                                  onClick={() => setPreviewImage(img)}
-                                  alt="masterplan"
-                                  className="w-24 h-16 object-cover rounded border border-slate-300 cursor-zoom-in"
-                                />
-                              ))}
-                            </div>
-                          )}
-                        </div>
-                      ))}
-                    </div>
-                  </div>
-
-                  {/* БЛОК 3 */}
-                  <div className="bg-white rounded-xl border border-slate-200 p-4 space-y-3">
-                    <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-2">
-                      <span className="font-extrabold text-amber-700 uppercase text-[11px]">
-                        Блок 3. Проверка ({activeTask.reviewerName})
-                      </span>
-                      <select
-                        value={activeTask.reviewStatus}
-                        onChange={async (e) => {
-                          const val = e.target.value as any;
-                          const patch: Partial<EngineeringTask> =
-                            val === 'есть замечания'
-                              ? { reviewStatus: val, status: 'в работе', priority: 0 }
-                              : { reviewStatus: val };
-                          await updateTask(
-                            activeTask,
-                            patch,
-                            `Проверка задачи «${activeTask.title}»: ${val}`
-                          );
-                          if (val === 'есть замечания' && activeTask.assigneeUid !== currentUser.uid) {
-                            await sendAppNotification({
-                              recipientUid: activeTask.assigneeUid,
-                              projectNum: activeTask.projectNum,
-                              taskId: activeTask.id,
-                              type: 'taskReturned',
-                              title: `Возврат с замечаниями P0 (#${activeTask.projectNum})`,
-                              body: `Проверяющий вернул задачу «${activeTask.title}» на доработку.`,
-                            });
-                          }
-                        }}
-                        className="px-2.5 py-1 rounded-lg border border-slate-300 font-bold"
-                      >
-                        <option value="в работе">На проверке</option>
-                        <option value="проверено">Проверено (ОК)</option>
-                        <option value="есть замечания">Есть замечания (Возврат P0)</option>
-                      </select>
-                    </div>
-                    <textarea
-                      rows={2}
-                      value={activeTask.reviewRemarks || ''}
-                      onChange={(e) => updateTask(activeTask, { reviewRemarks: e.target.value })}
-                      placeholder="Замечания проверяющего..."
-                      className="w-full p-2 border border-slate-300 rounded-lg"
-                    />
-                  </div>
-
-                  {/* БЛОК 4 */}
-                  <div className="bg-white rounded-xl border border-slate-200 p-4 space-y-3">
-                    <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-2">
-                      <span className="font-extrabold text-sky-700 uppercase text-[11px]">
-                        Блок 4. Отправка документов ({activeTask.senderName})
-                      </span>
-                      <select
-                        value={activeTask.sendStatus}
-                        onChange={(e) =>
-                          updateTask(
-                            activeTask,
-                            {
-                              sendStatus: e.target.value as any,
-                              sentDate: e.target.value === 'выполнено' ? todayFormatted() : activeTask.sentDate,
-                            },
-                            `Статус отправки по задаче «${activeTask.title}»: ${e.target.value}`
-                          )
-                        }
-                        className="px-2.5 py-1 rounded-lg border border-slate-300 font-bold"
-                      >
-                        <option value="в работе">Готовится к отправке</option>
-                        <option value="выполнено">Отправлено</option>
-                        <option value="на паузе">На паузе</option>
-                        <option value="не требуется">Не требуется</option>
-                      </select>
-                    </div>
-                    <input
-                      type="text"
-                      value={activeTask.sendInfo || ''}
-                      onChange={(e) => updateTask(activeTask, { sendInfo: e.target.value })}
-                      placeholder="Кому и куда отправлено (Email / BIM 360 / Форматы DWG, DWF, PDF)..."
-                      className="w-full px-2.5 py-1.5 border border-slate-300 rounded-lg"
-                    />
-                  </div>
-                </div>
-              )}
-            </div>
-          </div>
+          <TasksModule
+            lang={lang}
+            currentUser={currentUser}
+            users={users}
+            projects={projects}
+            meetings={meetings}
+            tasks={tasks}
+            selectedTaskId={selectedTaskId}
+            setSelectedTaskId={setSelectedTaskId}
+            onPreviewImage={(src) => setPreviewImage(src)}
+          />
         )}
 
         {/* 5. ЕЖЕНЕДЕЛЬНЫЕ ОТЧЁТЫ */}
