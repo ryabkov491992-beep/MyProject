@@ -22,7 +22,7 @@ export interface UserProfile {
 }
 
 export type ProjectStageCode = 'SR' | 'H' | 'TR' | 'H(TR)' | 'WR' | 'W(WR)';
-export type ProjectCadEnv = 'AutoCAD' | 'Revit' | 'RevitBIM';
+export type ProjectCadEnv = 'AutoCAD' | 'Revit' | 'Revit BIM' | 'RevitBIM';
 
 export interface TaskDailyLog {
   id: string;
@@ -32,13 +32,13 @@ export interface TaskDailyLog {
   timeSpent: string;
   timeScreenshots: string[];
   workDone: string;
-  masterplanScreenshots: string[]; // Опциональный скриншот с мастер-плана
+  masterplanScreenshots: string[];
   createdAt: string;
 }
 
 export interface TaskLinkEntry {
   id: string;
-  discipline: string; // Архитектура, Конструкция, HVAC или кастомная подшивка
+  discipline: string;
   date: string;
   screenshots: string[];
 }
@@ -54,10 +54,15 @@ export interface EngineeringTask {
   linkedChecklistIndices: number[];
   linkedMeetingIds: Array<string | number>;
   projectGeneralInfo: string;
-  priority: number; // 0, 1, 2, 3, 4... (0 = срочно / возврат)
+  priority: number;
   dueDate: string;
   assigneeUid: string;
   assigneeName: string;
+
+  // Авторство
+  createdByUid?: string;
+  createdByName?: string;
+  updatedByName?: string;
 
   // Блок 2: Выполнение + многодневные отчёты
   status: 'в работе' | 'выполнено' | 'пауза' | 'холд';
