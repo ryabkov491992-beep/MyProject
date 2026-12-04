@@ -2,93 +2,142 @@ export type LangCode = 'ru' | 'he' | 'en';
 
 export type UserRole = 'pending' | 'user' | 'admin';
 
-export interface NotificationPrefs {
-  taskAssigned: boolean;
-  taskReturned: boolean;
-  projectQuestion: boolean;
-  readyToSend: boolean;
-  dailyReminder: boolean;
+export type ProjectStageCode = 'SR' | 'H' | 'TR' | 'H(TR)' | 'WR' | 'W(WR)';
+
+export type ProjectCadEnv = 'AutoCAD' | 'Revit' | 'Revit BIM';
+
+export type MeetingStatus =
+  | 'в работе'
+  | 'на паузе'
+  | 'передано другому'
+  | 'выполнено'
+  | 'отменена';
+
+export type ProjectRemarkConsultant =
+  | 'INTERNAL'
+  | 'arc'
+  | 'const'
+  | 'landscape'
+  | 'hydrologist'
+  | 'measurement'
+  | 'safety'
+  | 'superposition';
+
+export type ProjectRemarkStatus =
+  | 'Создан'
+  | 'Отправлен'
+  | 'Решен'
+  | 'Частичный ответ'
+  | 'Не актуальное';
+
+export interface ProjectRemark {
+  id: string;
+  authorName: string;
+  createdDate: string;
+  fileRevision: string;
+  consultants: ProjectRemarkConsultant[];
+  description: string;
+  screenshots: string[];
+  note: string;
+  status: ProjectRemarkStatus;
+  sentDate: string;
+  replyText: string;
+  replyDate: string;
+  replyScreenshots: string[];
+  createdAt: string;
 }
+
+export type TaskStatus =
+  | 'в работе'
+  | 'на паузе'
+  | 'проверка'
+  | 'выдача'
+  | 'выполнено'
+  | 'отменено';
+
+export type ReviewStatus = '' | 'в работе' | 'есть замечания' | 'принято';
+
+export type DistributionStatus = '' | 'готовится' | 'выдано' | 'обновлено';
 
 export interface UserProfile {
   uid: string;
   email: string;
-  role: UserRole;
   fullName: string;
-  pcNumber: string;
-  position: string;
-  notificationPrefs?: NotificationPrefs;
+  pcNumber?: string;
+  role: UserRole;
   createdAt: string;
 }
 
-export type ProjectStageCode = 'SR' | 'H' | 'TR' | 'H(TR)' | 'WR' | 'W(WR)';
-export type ProjectCadEnv = 'AutoCAD' | 'Revit' | 'Revit BIM' | 'RevitBIM';
-
-export interface TaskDailyLog {
-  id: string;
-  date: string; // ДД/ММ/ГГГГ
-  authorUid: string;
-  authorName: string;
-  timeSpent: string;
-  timeScreenshots: string[];
-  workDone: string;
-  masterplanScreenshots: string[];
-  createdAt: string;
-}
-
-export interface TaskLinkEntry {
+export interface TaskLinkItem {
   id: string;
   discipline: string;
   date: string;
   screenshots: string[];
 }
 
+export interface TaskSubItem {
+  id: string;
+  text: string;
+  done: boolean;
+  date?: string;
+  author?: string;
+}
+
+export interface TaskDailyLog {
+  id: string;
+  date: string;
+  timeSpent: string;
+  timeScreenshots: string[];
+  workDone: string;
+  workScreenshots: string[];
+  projectQuestions: string;
+  questionScreenshots: string[];
+  authorUid: string;
+  authorName: string;
+  createdAt: string;
+}
+
 export interface EngineeringTask {
   id: string;
-  // Блок 1: Постановка
-  title: string;
   projectId: string;
   projectNum: string;
-  projectStage: string;
+  projectStage?: string;
+  cadEnv?: string;
+  title: string;
   description: string;
-  linkedChecklistIndices: number[];
-  linkedMeetingIds: Array<string | number>;
-  projectGeneralInfo: string;
-  priority: number;
-  dueDate: string;
+  priority: number; // 0 = P0, 1 = P1 ...
   assigneeUid: string;
   assigneeName: string;
-
-  // Авторство
+  startDate?: string;
+  dueDate: string;
+  dueReason?: string;
+  arcDate?: string;
+  constrDate?: string;
+  hvacDate?: string;
+  status: TaskStatus;
+  meetingIds: string[];
+  links: TaskLinkItem[];
+  subTasks: TaskSubItem[];
+  formats: string[];
+  workFilePath: string;
+  dailyLogs: TaskDailyLog[];
+  // Проверка (Review)
+  reviewerUid: string;
+  reviewerName: string;
+  reviewStatus: ReviewStatus;
+  reviewDate: string;
+  reviewNotes: string;
+  reviewScreenshots: string[];
+  // Выдача (Distribution)
+  distributionStatus: DistributionStatus;
+  distributedByName: string;
+  distributionDate: string;
+  distributedTo: string;
+  distributionNotes: string;
+  distributionScreenshots: string[];
   createdByUid?: string;
   createdByName?: string;
   updatedByName?: string;
-
-  // Блок 2: Выполнение + многодневные отчёты
-  status: 'в работе' | 'выполнено' | 'пауза' | 'холд';
-  completedDate: string;
-  workDates: string[];
-  links: TaskLinkEntry[];
-  workFileNote: string;
-  workFileScreenshots: string[];
-  readyForHandover: string;
-  dailyLogs: TaskDailyLog[];
-
-  // Блок 3: Проверка
-  reviewerUid: string;
-  reviewerName: string;
-  reviewStatus: 'в работе' | 'проверено' | 'есть замечания';
-  reviewRemarks: string;
-  reviewScreenshots: string[];
-
-  // Блок 4: Отправка документов
-  sendStatus: 'выполнено' | 'в работе' | 'на паузе' | 'не требуется';
-  senderUid: string;
-  senderName: string;
-  sendInfo: string;
-  sentDate: string;
-
-  createdAt: string;
   updatedAt: string;
 }
 
@@ -106,11 +155,9 @@ export interface AuditLogEntry {
 export interface AppNotification {
   id: string;
   recipientUid: string;
-  projectNum?: string;
-  taskId?: string;
-  type: 'taskAssigned' | 'taskReturned' | 'projectQuestion' | 'readyToSend' | 'system';
   title: string;
   body: string;
+  taskId?: string;
   read: boolean;
   createdAt: string;
 }
