@@ -394,6 +394,46 @@ export function App() {
     });
   }, [approvedUsers, tasks]);
 
+  const activeProject = useMemo(
+    () => projects.find((p) => p.id === selectedProjectId) || projects[0],
+    [projects, selectedProjectId]
+  );
+
+  const filteredMeetings = useMemo(() => {
+    return meetings.filter((m) => {
+      if (meetingFilterProj !== 'all' && m.projectNum !== meetingFilterProj) return false;
+      if (meetingFilterResolved === 'open' && m.resolved) return false;
+      if (meetingFilterResolved === 'resolved' && !m.resolved) return false;
+      if (meetingSearch.trim()) {
+        const q = meetingSearch.toLowerCase();
+        const hit =
+          (m.projectNum || '').toLowerCase().includes(q) ||
+          (m.title || '').toLowerCase().includes(q) ||
+          (m.decisions || '').toLowerCase().includes(q) ||
+          (m.actionItems || '').toLowerCase().includes(q) ||
+          (m.createdByName || '').toLowerCase().includes(q);
+        if (!hit) return false;
+      }
+      return true;
+    });
+  }, [meetings, meetingFilterProj, meetingFilterResolved, meetingSearch]);
+
+  const activeProjectTasks = useMemo(
+    () =>
+      activeProject
+        ? tasks.filter((tk) => tk.projectId === activeProject.id || tk.projectNum === activeProject.number)
+        : [],
+    [tasks, activeProject]
+  );
+
+  const activeProjectMeetings = useMemo(
+    () =>
+      activeProject
+        ? meetings.filter((m) => m.projectId === activeProject.id || m.projectNum === activeProject.number)
+        : [],
+    [meetings, activeProject]
+  );
+
   const handleMarkAllNotifsRead = async () => {
     for (const n of notifications.filter((item) => !item.read)) {
       await updateDoc(doc(db, 'notifications', n.id), { read: true });
@@ -603,48 +643,11 @@ export function App() {
     return <AuthScreen lang={lang} setLang={setLang} pendingProfile={currentUser} />;
   }
 
-  const activeProject = projects.find((p) => p.id === selectedProjectId) || projects[0];
-
   const filteredProjects = projects.filter(
     (p) =>
       p.number.toLowerCase().includes(searchQuery.toLowerCase()) ||
       p.name.toLowerCase().includes(searchQuery.toLowerCase()) ||
       p.client.toLowerCase().includes(searchQuery.toLowerCase())
-  );
-
-  const filteredMeetings = useMemo(() => {
-    return meetings.filter((m) => {
-      if (meetingFilterProj !== 'all' && m.projectNum !== meetingFilterProj) return false;
-      if (meetingFilterResolved === 'open' && m.resolved) return false;
-      if (meetingFilterResolved === 'resolved' && !m.resolved) return false;
-      if (meetingSearch.trim()) {
-        const q = meetingSearch.toLowerCase();
-        const hit =
-          (m.projectNum || '').toLowerCase().includes(q) ||
-          (m.title || '').toLowerCase().includes(q) ||
-          (m.decisions || '').toLowerCase().includes(q) ||
-          (m.actionItems || '').toLowerCase().includes(q) ||
-          (m.createdByName || '').toLowerCase().includes(q);
-        if (!hit) return false;
-      }
-      return true;
-    });
-  }, [meetings, meetingFilterProj, meetingFilterResolved, meetingSearch]);
-
-  const activeProjectTasks = useMemo(
-    () =>
-      activeProject
-        ? tasks.filter((tk) => tk.projectId === activeProject.id || tk.projectNum === activeProject.number)
-        : [],
-    [tasks, activeProject]
-  );
-
-  const activeProjectMeetings = useMemo(
-    () =>
-      activeProject
-        ? meetings.filter((m) => m.projectId === activeProject.id || m.projectNum === activeProject.number)
-        : [],
-    [meetings, activeProject]
   );
 
   const hasLegacyData =
