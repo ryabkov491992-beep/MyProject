@@ -4,15 +4,10 @@ import {
   Search,
   Image as ImageIcon,
   Trash2,
-  CheckCircle2,
   Clock,
-  AlertTriangle,
-  Send,
   Link2,
-  Calendar,
   ListChecks,
   Users,
-  FileText,
   X,
 } from 'lucide-react';
 import { doc, setDoc, deleteDoc } from 'firebase/firestore';
@@ -61,6 +56,8 @@ export function TasksModule({
   setSelectedTaskId: (id: string) => void;
   onPreviewImage: (src: string) => void;
 }) {
+  const actorLabel = currentUser.fullName || currentUser.email;
+
   const approvedUsers = useMemo(
     () => users.filter((u) => u.role === 'user' || u.role === 'admin'),
     [users]
@@ -70,7 +67,7 @@ export function TasksModule({
   const [search, setSearch] = useState('');
   const [filterProj, setFilterProj] = useState('all');
   const [filterAssignee, setFilterAssignee] = useState('all');
-  const [filterStatus, setFilterStatus] = useState('active'); // active | all | done
+  const [filterStatus, setFilterStatus] = useState('active');
 
   // Форма создания новой задачи (Блок 1)
   const [newOpen, setNewOpen] = useState(false);
@@ -86,13 +83,11 @@ export function TasksModule({
   const [tMeetingIds, setTMeetingIds] = useState<string[]>([]);
 
   // Локальные поля внутри активной задачи
-  // Блок 2: Подшивки (Links)
   const [linkDisc, setLinkDisc] = useState('Архитектура');
   const [customLinkDisc, setCustomLinkDisc] = useState('');
   const [linkDate, setLinkDate] = useState(todayFormatted());
   const [linkShots, setLinkShots] = useState<string[]>([]);
 
-  // Блок 2: Многодневный отчёт
   const [logDate, setLogDate] = useState(todayFormatted());
   const [logTime, setLogTime] = useState('');
   const [logTimeShots, setLogTimeShots] = useState<string[]>([]);
@@ -100,22 +95,43 @@ export function TasksModule({
   const [logMasterplanShots, setLogMasterplanShots] = useState<string[]>([]);
 
   const handleCompressFiles = async (
-    files: FileList | null,
+    files: FileList | File[] | null,
     onDone: (urls: string[]) => void
   ) => {
     if (!files || files.length === 0) return;
     const result: string[] = [];
     for (let i = 0; i < files.length; i++) {
+      const f = files[i];
+      if (!f.type.startsWith('image/')) continue;
       const raw = await new Promise<string>((resolve) => {
         const reader = new FileReader();
         reader.onload = () => resolve(String(reader.result || ''));
-        reader.readAsDataURL(files[i]);
+        reader.readAsDataURL(f);
       });
       if (raw) {
         result.push(await compressScreenshotWebP(raw));
       }
     }
-    onDone(result);
+    if (result.length > 0) onDone(result);
+  };
+
+  const handlePasteImages = async (
+    e: React.ClipboardEvent,
+    onDone: (urls: string[]) => void
+  ) => {
+    const items = e.clipboardData?.items;
+    if (!items) return;
+    const files: File[] = [];
+    for (let i = 0; i < items.length; i++) {
+      if (items[i].type.startsWith('image/')) {
+        const file = items[i].getAsFile();
+        if (file) files.push(file);
+      }
+    }
+    if (files.length > 0) {
+      e.preventDefault();
+      await handleCompressFiles(files, onDone);
+    }
   };
 
   const updateTask = async (
@@ -126,16 +142,59 @@ export function TasksModule({
     const updated: EngineeringTask = {
       ...task,
       ...patch,
+      updatedByName: actorLabel,
       updatedAt: new Date().toISOString(),
     };
     await setDoc(doc(db, 'tasks', task.id), updated, { merge: true });
     if (logAction) {
       await writeAuditLog({
         actorUid: currentUser.uid,
-        actorName: currentUser.fullName || currentUser.email,
+        actorName: actorLabel,
         actorPc: currentUser.pcNumber,
         projectNum: task.projectNum,
         action: logAction,
+      });
+    }
+  };
+
+  // Авто-закрытие привязанных пунктов чек-листа проекта при выполнении задачи
+  const autoCompleteLinkedChecklist = async (task: EngineeringTask) => {
+    if (!task.projectId || !task.linkedChecklistIndices || task.linkedChecklistIndices.length === 0) {
+      return;
+    }
+    const proj = projects.find((p) => p.id === task.projectId);
+    if (!proj || !proj.checklist) return;
+
+    let changed = false;
+    const updatedChecklist = proj.checklist.map((item, idx) => {
+      if (task.linkedChecklistIndices.includes(idx) && !item.done) {
+        changed = true;
+        return {
+          ...item,
+          done: true,
+          doneBy: actorLabel,
+          doneAt: todayFormatted(),
+        };
+      }
+      return item;
+    });
+
+    if (changed) {
+      await setDoc(
+        doc(db, 'projects', proj.id),
+        {
+          ...proj,
+          checklist: updatedChecklist,
+          updatedByName: actorLabel,
+          updatedAt: new Date().toISOString(),
+        },
+        { merge: true }
+      );
+      await writeAuditLog({
+        actorUid: currentUser.uid,
+        actorName: actorLabel,
+        projectNum: proj.number,
+        action: `Автоматически закрыл связанные пункты чек-листа в #${proj.number} по задаче «${task.title}»`,
       });
     }
   };
@@ -148,7 +207,9 @@ export function TasksModule({
   const createModalMeetings = useMemo(
     () =>
       createModalProject
-        ? meetings.filter((m) => m.projectId === createModalProject.id || m.projectNum === createModalProject.number)
+        ? meetings.filter(
+            (m) => m.projectId === createModalProject.id || m.projectNum === createModalProject.number
+          )
         : [],
     [meetings, createModalProject]
   );
@@ -176,6 +237,10 @@ export function TasksModule({
       dueDate: tDueDate,
       assigneeUid: assignee.uid,
       assigneeName: assignee.fullName || assignee.email,
+
+      createdByUid: currentUser.uid,
+      createdByName: actorLabel,
+      updatedByName: actorLabel,
 
       status: 'в работе',
       completedDate: '',
@@ -205,7 +270,7 @@ export function TasksModule({
     await setDoc(doc(db, 'tasks', id), newTask);
     await writeAuditLog({
       actorUid: currentUser.uid,
-      actorName: currentUser.fullName || currentUser.email,
+      actorName: actorLabel,
       actorPc: currentUser.pcNumber,
       projectNum: newTask.projectNum,
       action: `Поставил задачу «${newTask.title}»`,
@@ -219,7 +284,7 @@ export function TasksModule({
         taskId: id,
         type: 'taskAssigned',
         title: `Новая задача по #${newTask.projectNum} (P${newTask.priority})`,
-        body: `${currentUser.fullName || currentUser.email} назначил вам: «${newTask.title}»`,
+        body: `${actorLabel} назначил вам: «${newTask.title}»`,
       });
     }
 
@@ -231,7 +296,6 @@ export function TasksModule({
     setTMeetingIds([]);
   };
 
-  // Фильтрация и сортировка задач
   const filteredTasks = useMemo(() => {
     return tasks.filter((tk) => {
       if (filterStatus === 'active' && tk.status === 'выполнено' && tk.sendStatus === 'выполнено') {
@@ -247,7 +311,8 @@ export function TasksModule({
         const match =
           tk.title.toLowerCase().includes(q) ||
           tk.projectNum.toLowerCase().includes(q) ||
-          (tk.assigneeName || '').toLowerCase().includes(q);
+          (tk.assigneeName || '').toLowerCase().includes(q) ||
+          (tk.createdByName || '').toLowerCase().includes(q);
         if (!match) return false;
       }
       return true;
@@ -264,7 +329,6 @@ export function TasksModule({
     [activeTask, projects]
   );
 
-  // Добавление подшивки (Links) в Блоке 2
   const handleAddLinkEntry = async (task: EngineeringTask) => {
     const disc = linkDisc === '__custom__' ? customLinkDisc.trim() : linkDisc;
     if (!disc) return;
@@ -283,7 +347,6 @@ export function TasksModule({
     setLinkShots([]);
   };
 
-  // Добавление многодневного отчёта в Блоке 2
   const handleAddDailyLog = async (task: EngineeringTask) => {
     if (!logWork.trim() && !logTime.trim()) return;
     const dStr = logDate.trim() || todayFormatted();
@@ -291,7 +354,7 @@ export function TasksModule({
       id: `log_${Date.now()}`,
       date: dStr,
       authorUid: currentUser.uid,
-      authorName: currentUser.fullName || currentUser.email,
+      authorName: actorLabel,
       timeSpent: logTime.trim() || '1 ч',
       timeScreenshots: logTimeShots,
       workDone: logWork.trim(),
@@ -327,7 +390,7 @@ export function TasksModule({
               type="text"
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              placeholder="Поиск по задаче, проекту, инженеру..."
+              placeholder="Поиск по задаче, проекту, автору..."
               className="w-full pl-8 pr-2.5 py-1.5 border border-slate-300 rounded-lg"
             />
           </div>
@@ -396,9 +459,14 @@ export function TasksModule({
           className="bg-white rounded-2xl border-2 border-indigo-200 p-5 space-y-4 shadow-lg"
         >
           <div className="flex items-center justify-between border-b border-slate-100 pb-2.5">
-            <h3 className="font-extrabold text-sm text-indigo-900">
-              Новая инженерная задача (Блок 1. Постановка)
-            </h3>
+            <div>
+              <h3 className="font-extrabold text-sm text-indigo-900">
+                Новая инженерная задача (Блок 1. Постановка)
+              </h3>
+              <span className="text-[11px] text-slate-500">
+                Постановщик задачи: <b className="text-slate-800">{actorLabel}</b>
+              </span>
+            </div>
             <button
               type="button"
               onClick={() => setNewOpen(false)}
@@ -449,7 +517,7 @@ export function TasksModule({
                 onChange={(e) => setTAssigneeUid(e.target.value)}
                 className="w-full px-2.5 py-1.5 border border-slate-300 rounded-lg font-semibold"
               >
-                <option value="">Я ({currentUser.fullName || currentUser.email})</option>
+                <option value="">Я ({actorLabel})</option>
                 {approvedUsers.map((u) => (
                   <option key={u.uid} value={u.uid}>
                     {u.fullName || u.email} {u.pcNumber ? `(${u.pcNumber})` : ''}
@@ -465,7 +533,7 @@ export function TasksModule({
                 onChange={(e) => setTReviewerUid(e.target.value)}
                 className="w-full px-2.5 py-1.5 border border-slate-300 rounded-lg font-semibold"
               >
-                <option value="">Я ({currentUser.fullName || currentUser.email})</option>
+                <option value="">Я ({actorLabel})</option>
                 {approvedUsers.map((u) => (
                   <option key={u.uid} value={u.uid}>
                     {u.fullName || u.email}
@@ -481,7 +549,7 @@ export function TasksModule({
                 onChange={(e) => setTSenderUid(e.target.value)}
                 className="w-full px-2.5 py-1.5 border border-slate-300 rounded-lg font-semibold"
               >
-                <option value="">Я ({currentUser.fullName || currentUser.email})</option>
+                <option value="">Я ({actorLabel})</option>
                 {approvedUsers.map((u) => (
                   <option key={u.uid} value={u.uid}>
                     {u.fullName || u.email}
@@ -527,13 +595,12 @@ export function TasksModule({
             />
           </div>
 
-          {/* Привязка к пунктам чек-листа и встречам проекта */}
           {createModalProject && (
             <div className="grid grid-cols-1 md:grid-cols-2 gap-3 bg-slate-50 p-3 rounded-xl border border-slate-200">
               <div>
                 <div className="font-bold text-slate-700 mb-1.5 flex items-center gap-1">
                   <ListChecks size={14} className="text-indigo-600" />
-                  Привязать пункты чек-листа #{createModalProject.number}:
+                  Привязать пункты чек-листа #{createModalProject.number} (закроются при выполнении):
                 </div>
                 {(createModalProject.checklist || []).length === 0 ? (
                   <div className="text-slate-400">В проекте пока нет пунктов чек-листа.</div>
@@ -578,7 +645,7 @@ export function TasksModule({
                           }
                         />
                         <span className="truncate">
-                          {mt.date}: {mt.title}
+                          {mt.date}: {mt.decisions || mt.title}
                         </span>
                       </label>
                     ))}
@@ -606,7 +673,7 @@ export function TasksModule({
         </form>
       )}
 
-      {/* ОСНОВНАЯ РАБОЧАЯ ОБЛАСТЬ: СПИСОК СЛЕВА + 4 БЛОКА СПРАВА */}
+      {/* ОСНОВНАЯ РАБОЧАЯ ОБЛАСТЬ */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
         {/* Левая колонка: список задач */}
         <div className="lg:col-span-4 space-y-2 max-h-[78vh] overflow-y-auto pr-0.5">
@@ -646,19 +713,17 @@ export function TasksModule({
                       </span>
                     </div>
 
-                    <div className="flex items-center gap-1">
-                      <span
-                        className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
-                          tk.status === 'выполнено'
-                            ? 'bg-emerald-100 text-emerald-800'
-                            : tk.status === 'холд' || tk.status === 'пауза'
-                            ? 'bg-slate-200 text-slate-700'
-                            : 'bg-amber-100 text-amber-800'
-                        }`}
-                      >
-                        {tk.status}
-                      </span>
-                    </div>
+                    <span
+                      className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                        tk.status === 'выполнено'
+                          ? 'bg-emerald-100 text-emerald-800'
+                          : tk.status === 'холд' || tk.status === 'пауза'
+                          ? 'bg-slate-200 text-slate-700'
+                          : 'bg-amber-100 text-amber-800'
+                      }`}
+                    >
+                      {tk.status}
+                    </span>
                   </div>
 
                   <div className="font-bold text-slate-900 mt-1.5 text-[13px] leading-snug">
@@ -667,8 +732,7 @@ export function TasksModule({
 
                   <div className="flex flex-wrap items-center justify-between gap-1 text-[11px] text-slate-500 mt-2 pt-2 border-t border-slate-100">
                     <span>Исп: {tk.assigneeName}</span>
-                    <span>Пров: {tk.reviewStatus}</span>
-                    <span>Отпр: {tk.sendStatus}</span>
+                    <span>Автор: {tk.createdByName || '—'}</span>
                   </div>
                 </div>
               );
@@ -687,13 +751,23 @@ export function TasksModule({
               {/* ================= БЛОК 1: ПОСТАНОВКА ЗАДАЧИ ================= */}
               <div className="bg-white rounded-xl border border-slate-200 p-4 space-y-3">
                 <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-2.5">
-                  <div className="flex items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
                     <span className="px-2 py-0.5 rounded bg-indigo-600 text-white font-extrabold text-[11px]">
                       БЛОК 1 • ПОСТАНОВКА
                     </span>
                     <span className="font-extrabold text-indigo-700 text-sm">
                       #{activeTask.projectNum} ({activeTask.projectStage})
                     </span>
+                    {activeTask.createdByName && (
+                      <span className="text-[11px] bg-slate-100 text-slate-700 px-2 py-0.5 rounded">
+                        Поставил: <b>{activeTask.createdByName}</b>
+                      </span>
+                    )}
+                    {activeTask.updatedByName && (
+                      <span className="text-[11px] bg-indigo-50 text-indigo-800 px-2 py-0.5 rounded">
+                        Обновил: <b>{activeTask.updatedByName}</b>
+                      </span>
+                    )}
                   </div>
 
                   <div className="flex items-center gap-3">
@@ -785,13 +859,12 @@ export function TasksModule({
                   </div>
                 </div>
 
-                {/* Отображение привязанных пунктов чек-листа */}
                 {activeTaskProject &&
                   activeTask.linkedChecklistIndices &&
                   activeTask.linkedChecklistIndices.length > 0 && (
                     <div className="bg-indigo-50/60 border border-indigo-100 rounded-lg p-2.5 space-y-1">
                       <div className="font-bold text-indigo-900 text-[11px]">
-                        Связанные пункты чек-листа проекта:
+                        Связанные пункты чек-листа проекта (закрываются автоматически при выполнении):
                       </div>
                       {activeTask.linkedChecklistIndices.map((idx) => {
                         const item = activeTaskProject.checklist?.[idx];
@@ -831,15 +904,18 @@ export function TasksModule({
                           },
                           `Изменил статус задачи «${activeTask.title}» на «${val}»`
                         );
-                        if (val === 'выполнено' && activeTask.reviewerUid !== currentUser.uid) {
-                          await sendAppNotification({
-                            recipientUid: activeTask.reviewerUid,
-                            projectNum: activeTask.projectNum,
-                            taskId: activeTask.id,
-                            type: 'readyToSend',
-                            title: `Задача готова к проверке (#${activeTask.projectNum})`,
-                            body: `${currentUser.fullName || currentUser.email} выполнил: «${activeTask.title}»`,
-                          });
+                        if (val === 'выполнено') {
+                          await autoCompleteLinkedChecklist(activeTask);
+                          if (activeTask.reviewerUid !== currentUser.uid) {
+                            await sendAppNotification({
+                              recipientUid: activeTask.reviewerUid,
+                              projectNum: activeTask.projectNum,
+                              taskId: activeTask.id,
+                              type: 'readyToSend',
+                              title: `Задача готова к проверке (#${activeTask.projectNum})`,
+                              body: `${actorLabel} выполнил: «${activeTask.title}»`,
+                            });
+                          }
                         }
                       }}
                       className="px-2.5 py-1 rounded-lg border border-slate-300 font-bold bg-white"
@@ -852,11 +928,16 @@ export function TasksModule({
                   </div>
                 </div>
 
-                {/* Таблица актуальных подшивок (Links: Архитектура, Конструкция, HVAC и т.д.) */}
-                <div className="space-y-2">
+                {/* Таблица актуальных подшивок (Links) с Ctrl+V */}
+                <div
+                  onPaste={(e) =>
+                    handlePasteImages(e, (urls) => setLinkShots((prev) => [...prev, ...urls]))
+                  }
+                  className="space-y-2"
+                >
                   <div className="font-bold text-slate-800 flex items-center gap-1.5">
                     <Link2 size={14} className="text-indigo-600" />
-                    Актуальные подшивки (Links), на которых выполнена работа:
+                    Актуальные подшивки (Links) — можно вставить скрин через Ctrl+V:
                   </div>
 
                   <div className="grid grid-cols-1 sm:grid-cols-12 gap-2 bg-slate-50 p-2.5 rounded-xl border border-slate-200">
@@ -956,11 +1037,20 @@ export function TasksModule({
                   )}
                 </div>
 
-                {/* Рабочий файл и скриншоты рабочего файла */}
-                <div className="space-y-2 pt-2 border-t border-slate-100">
+                {/* Рабочий файл и скриншоты рабочего файла (Ctrl+V) */}
+                <div
+                  onPaste={(e) =>
+                    handlePasteImages(e, (urls) =>
+                      updateTask(activeTask, {
+                        workFileScreenshots: [...(activeTask.workFileScreenshots || []), ...urls],
+                      })
+                    )
+                  }
+                  className="space-y-2 pt-2 border-t border-slate-100"
+                >
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <span className="font-bold text-slate-800">
-                      Рабочий файл (путь / имя модели) и скриншоты:
+                      Рабочий файл (путь / имя модели) и скриншоты (Ctrl+V):
                     </span>
                     <label className="cursor-pointer inline-flex items-center gap-1 text-indigo-700 font-semibold hover:underline">
                       <ImageIcon size={13} />
@@ -988,7 +1078,7 @@ export function TasksModule({
                     type="text"
                     value={activeTask.workFileNote || ''}
                     onChange={(e) => updateTask(activeTask, { workFileNote: e.target.value })}
-                    placeholder="Например: 1772_SP_R24.rvt (Центральный файл на сервере)"
+                    placeholder="Например: 1772_SP_R24.rvt (вставьте скрин сюда через Ctrl+V)"
                     className="w-full px-2.5 py-1.5 border border-slate-300 rounded-lg font-mono text-[11px]"
                   />
 
@@ -1021,10 +1111,17 @@ export function TasksModule({
                   )}
                 </div>
 
-                {/* Многодневные отчёты по задаче */}
-                <div className="space-y-2.5 pt-2 border-t border-slate-100">
+                {/* Многодневные отчёты по задаче (Ctrl+V) */}
+                <div
+                  onPaste={(e) =>
+                    handlePasteImages(e, (urls) =>
+                      setLogMasterplanShots((prev) => [...prev, ...urls])
+                    )
+                  }
+                  className="space-y-2.5 pt-2 border-t border-slate-100"
+                >
                   <div className="font-bold text-slate-800">
-                    Ежедневные отчёты о работе по задаче ({(activeTask.dailyLogs || []).length}):
+                    Ежедневные отчёты о работе по задаче ({(activeTask.dailyLogs || []).length}) — Ctrl+V для скрина:
                   </div>
 
                   <div className="bg-emerald-50/50 border border-emerald-200/80 rounded-xl p-3 space-y-2">
@@ -1072,7 +1169,7 @@ export function TasksModule({
 
                         <label className="cursor-pointer inline-flex items-center gap-1 text-indigo-700 font-semibold hover:underline">
                           <ImageIcon size={13} />
-                          <span>Скрин с мастер-плана (опц. {logMasterplanShots.length})</span>
+                          <span>Скрин плана ({logMasterplanShots.length})</span>
                           <input
                             type="file"
                             accept="image/*"
@@ -1139,8 +1236,17 @@ export function TasksModule({
                 </div>
               </div>
 
-              {/* ================= БЛОК 3: ПРОВЕРКА ================= */}
-              <div className="bg-white rounded-xl border border-slate-200 p-4 space-y-3">
+              {/* ================= БЛОК 3: ПРОВЕРКА (Ctrl+V) ================= */}
+              <div
+                onPaste={(e) =>
+                  handlePasteImages(e, (urls) =>
+                    updateTask(activeTask, {
+                      reviewScreenshots: [...(activeTask.reviewScreenshots || []), ...urls],
+                    })
+                  )
+                }
+                className="bg-white rounded-xl border border-slate-200 p-4 space-y-3"
+              >
                 <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-2.5">
                   <div className="flex items-center gap-2">
                     <span className="px-2 py-0.5 rounded bg-amber-500 text-slate-950 font-extrabold text-[11px]">
@@ -1187,7 +1293,7 @@ export function TasksModule({
                           taskId: activeTask.id,
                           type: 'taskReturned',
                           title: `Возврат с замечаниями P0 (#${activeTask.projectNum})`,
-                          body: `Проверяющий вернул задачу «${activeTask.title}» на доработку.`,
+                          body: `${actorLabel} вернул задачу «${activeTask.title}» на доработку.`,
                         });
                       }
                     }}
@@ -1209,14 +1315,14 @@ export function TasksModule({
                   rows={2}
                   value={activeTask.reviewRemarks || ''}
                   onChange={(e) => updateTask(activeTask, { reviewRemarks: e.target.value })}
-                  placeholder="Замечания проверяющего инженера..."
+                  placeholder="Замечания проверяющего инженера (можно вставить скриншот через Ctrl+V)..."
                   className="w-full p-2.5 border border-slate-300 rounded-lg"
                 />
 
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <label className="cursor-pointer inline-flex items-center gap-1.5 text-amber-800 font-semibold hover:underline">
                     <ImageIcon size={14} />
-                    <span>+ Прикрепить скриншот замечания</span>
+                    <span>+ Прикрепить скриншот замечания (или Ctrl+V)</span>
                     <input
                       type="file"
                       accept="image/*"
