@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { FileBarChart2, Download, Printer, Calendar, Clock, Users, FolderKanban } from 'lucide-react';
+import { FileBarChart2, Download, Printer, Clock, Users, FolderKanban } from 'lucide-react';
 import { EngineeringTask, LangCode, UserProfile } from '../types';
 
 const parseDateDDMMYYYY = (str: string): Date | null => {
@@ -28,15 +28,16 @@ const parseHours = (raw: string): number => {
 export function WeeklyReports({
   tasks,
   users,
+  onPreviewImage,
 }: {
   lang: LangCode;
   tasks: EngineeringTask[];
   users: UserProfile[];
+  onPreviewImage?: (src: string) => void;
 }) {
-  // По умолчанию: с воскресенья текущей недели (рабочая неделя в Израиле Вс–Чт) по сегодня
   const defaultRange = useMemo(() => {
     const now = new Date();
-    const day = now.getDay(); // 0 = Вс
+    const day = now.getDay();
     const start = new Date(now);
     start.setDate(now.getDate() - day);
     return {
@@ -60,7 +61,6 @@ export function WeeklyReports({
     setDateTo(toISODateInput(end));
   };
 
-  // Собираем все дневные записи, попадающие в выбранный интервал
   const periodEntries = useMemo(() => {
     const fromD = dateFrom ? new Date(`${dateFrom}T00:00:00`) : null;
     const toD = dateTo ? new Date(`${dateTo}T23:59:59`) : null;
@@ -76,6 +76,7 @@ export function WeeklyReports({
       hours: number;
       timeRaw: string;
       workDone: string;
+      screenshots: string[];
     }> = [];
 
     tasks.forEach((tk) => {
@@ -97,6 +98,7 @@ export function WeeklyReports({
           hours: parseHours(dl.timeSpent),
           timeRaw: dl.timeSpent,
           workDone: dl.workDone,
+          screenshots: [...(dl.masterplanScreenshots || []), ...(dl.timeScreenshots || [])],
         });
       });
     });
@@ -104,7 +106,6 @@ export function WeeklyReports({
     return rows;
   }, [tasks, dateFrom, dateTo, filterUid]);
 
-  // Сводка часов по сотрудникам
   const byEngineer = useMemo(() => {
     const map = new Map<string, { name: string; hours: number; entries: number; projects: Set<string> }>();
     periodEntries.forEach((r) => {
@@ -123,7 +124,6 @@ export function WeeklyReports({
     return Array.from(map.values()).sort((a, b) => b.hours - a.hours);
   }, [periodEntries]);
 
-  // Сводка часов по проектам
   const byProject = useMemo(() => {
     const map = new Map<string, { projectNum: string; stage: string; hours: number; engineers: Set<string> }>();
     periodEntries.forEach((r) => {
@@ -173,7 +173,6 @@ export function WeeklyReports({
 
   return (
     <div className="space-y-4 text-xs">
-      {/* Панель фильтров */}
       <div className="bg-white rounded-xl border border-slate-200 p-4 flex flex-wrap items-end justify-between gap-3">
         <div className="flex flex-wrap items-end gap-3">
           <div>
@@ -247,7 +246,6 @@ export function WeeklyReports({
         </div>
       </div>
 
-      {/* Карточки итогов */}
       <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
         <div className="bg-white p-4 rounded-xl border border-slate-200 flex items-center gap-3">
           <div className="w-10 h-10 rounded-xl bg-indigo-50 text-indigo-600 flex items-center justify-center">
@@ -278,7 +276,6 @@ export function WeeklyReports({
         </div>
       </div>
 
-      {/* Сводка по сотрудникам и проектам */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
         <div className="bg-white rounded-xl border border-slate-200 p-4 space-y-2">
           <h3 className="font-bold text-sm text-slate-800">Часы по сотрудникам</h3>
@@ -329,7 +326,6 @@ export function WeeklyReports({
         </div>
       </div>
 
-      {/* Детальный журнал работ за период */}
       <div className="bg-white rounded-xl border border-slate-200 overflow-hidden">
         <div className="px-4 py-3 bg-slate-50 border-b border-slate-200 font-bold text-sm text-slate-800 flex items-center gap-2">
           <FileBarChart2 size={16} className="text-indigo-600" />
@@ -344,24 +340,38 @@ export function WeeklyReports({
                 <th className="p-2.5">Проект</th>
                 <th className="p-2.5">Задача</th>
                 <th className="p-2.5">Выполнено</th>
+                <th className="p-2.5">Скриншоты</th>
                 <th className="p-2.5 text-right">Время</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
               {periodEntries.length === 0 ? (
                 <tr>
-                  <td colSpan={6} className="p-6 text-center text-slate-400">
+                  <td colSpan={7} className="p-6 text-center text-slate-400">
                     Нет дневных отчётов за выбранный период. Добавляйте время в Блоке 2 внутри задач.
                   </td>
                 </tr>
               ) : (
                 periodEntries.map((r, i) => (
-                  <tr key={i} className="hover:bg-slate-50">
+                  <tr key={i} className="hover:bg-slate-50 align-top">
                     <td className="p-2.5 font-mono text-slate-600 whitespace-nowrap">{r.date}</td>
                     <td className="p-2.5 font-semibold text-slate-800 whitespace-nowrap">{r.authorName}</td>
                     <td className="p-2.5 font-bold text-indigo-700 whitespace-nowrap">#{r.projectNum}</td>
                     <td className="p-2.5 font-medium text-slate-800">{r.taskTitle}</td>
                     <td className="p-2.5 text-slate-600">{r.workDone}</td>
+                    <td className="p-2.5">
+                      <div className="flex gap-1 flex-wrap">
+                        {r.screenshots.map((img, idx) => (
+                          <img
+                            key={idx}
+                            src={img}
+                            onClick={() => onPreviewImage && onPreviewImage(img)}
+                            alt="report"
+                            className="w-14 h-10 object-cover rounded border border-slate-300 cursor-zoom-in"
+                          />
+                        ))}
+                      </div>
+                    </td>
                     <td className="p-2.5 text-right font-bold text-slate-900 whitespace-nowrap">
                       {r.timeRaw}
                     </td>
