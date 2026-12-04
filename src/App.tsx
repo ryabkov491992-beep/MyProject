@@ -13,6 +13,10 @@ import {
   ShieldCheck,
   Bell,
   CheckCheck,
+  Image as ImageIcon,
+  X,
+  UserCheck,
+  Activity,
 } from 'lucide-react';
 import { onAuthStateChanged } from 'firebase/auth';
 import {
@@ -33,6 +37,7 @@ import {
   signOut,
   ensureUserProfile,
   writeAuditLog,
+  compressScreenshotWebP,
 } from './firebase';
 import {
   LangCode,
@@ -54,6 +59,8 @@ export interface ChecklistItem {
   text: string;
   done: boolean;
   note?: string;
+  doneBy?: string;
+  doneAt?: string;
 }
 
 export interface ProjectRecord {
@@ -73,6 +80,9 @@ export interface ProjectRecord {
   nextDeadline: string;
   generalNotes: string;
   checklist: ChecklistItem[];
+  createdByUid?: string;
+  createdByName?: string;
+  updatedByName?: string;
   updatedAt: string;
 }
 
@@ -82,16 +92,21 @@ export interface MeetingRecord {
   time: string;
   projectId: string;
   projectNum: string;
-  title: string;
+  title: string; // Краткое описание (тип встречи)
   participants: string;
-  decisions: string;
-  actionItems: string;
+  decisions: string; // Что надо исправить
+  actionItems: string; // Комментарии
+  screenshots?: string[]; // Картинки
+  resolved?: boolean; // Отметка об исправлении
+  resolvedByName?: string;
+  createdByUid?: string;
+  createdByName?: string;
   createdAt: string;
 }
 
 const PROJECT_STAGES: ProjectStageCode[] = ['SR', 'H', 'TR', 'H(TR)', 'WR', 'W(WR)'];
 const CAD_ENVS: ProjectCadEnv[] = ['AutoCAD', 'Revit', 'Revit BIM'];
-const REVIT_VERSIONS = ['2022', '2023', '2024', '2025'];
+const REVIT_VERSIONS = ['2022', '2023', '2024', '2025', '2026', '2027'];
 
 const todayFormatted = () => {
   const d = new Date();
@@ -99,6 +114,12 @@ const todayFormatted = () => {
   const mm = String(d.getMonth() + 1).padStart(2, '0');
   const yyyy = d.getFullYear();
   return `${dd}/${mm}/${yyyy}`;
+};
+
+const parseHours = (raw: string): number => {
+  if (!raw) return 0;
+  const match = raw.replace(',', '.').match(/(\d+(\.\d+)?)/);
+  return match ? parseFloat(match[1]) : 0;
 };
 
 const readLegacyIndexedDB = async (): Promise<{
@@ -179,6 +200,7 @@ export function App() {
 
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedProjectId, setSelectedProjectId] = useState<string>('');
+  const [projectSubTab, setProjectSubTab] = useState<'checklist' | 'tasks' | 'meetings'>('checklist');
   const [selectedTaskId, setSelectedTaskId] = useState<string>('');
   const [previewImage, setPreviewImage] = useState<string | null>(null);
 
@@ -194,13 +216,60 @@ export function App() {
   const [pCoordUid, setPCoordUid] = useState('');
   const [newCheckItem, setNewCheckItem] = useState('');
 
-  // Форма встречи
+  // Форма и фильтры таблицы Встреч
   const [mDate, setMDate] = useState(todayFormatted());
-  const [mTime, setMTime] = useState('10:00');
   const [mProjId, setMProjId] = useState('');
-  const [mTitle, setMTitle] = useState('');
-  const [mParticipants, setMParticipants] = useState('');
+  const [mTitle, setMTitle] = useState('Плановая встреча');
   const [mDecisions, setMDecisions] = useState('');
+  const [mActionItems, setMActionItems] = useState('');
+  const [mScreenshots, setMScreenshots] = useState<string[]>([]);
+  const [meetingFilterProj, setMeetingFilterProj] = useState('all');
+  const [meetingFilterResolved, setMeetingFilterResolved] = useState<'all' | 'open' | 'resolved'>('all');
+  const [meetingSearch, setMeetingSearch] = useState('');
+
+  const actorLabel = useMemo(
+    () => (currentUser ? currentUser.fullName || currentUser.email : 'Инженер'),
+    [currentUser]
+  );
+
+  // Хелпер сжатия файлов и вставки из буфера (Ctrl+V)
+  const compressFilesList = async (files: FileList | File[] | null): Promise<string[]> => {
+    if (!files || files.length === 0) return [];
+    const out: string[] = [];
+    for (let i = 0; i < files.length; i++) {
+      const f = files[i];
+      if (!f.type.startsWith('image/')) continue;
+      const raw = await new Promise<string>((resolve) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result || ''));
+        reader.readAsDataURL(f);
+      });
+      if (raw) {
+        out.push(await compressScreenshotWebP(raw));
+      }
+    }
+    return out;
+  };
+
+  const handlePasteImages = async (
+    e: React.ClipboardEvent,
+    onImages: (urls: string[]) => void
+  ) => {
+    const items = e.clipboardData?.items;
+    if (!items) return;
+    const files: File[] = [];
+    for (let i = 0; i < items.length; i++) {
+      if (items[i].type.startsWith('image/')) {
+        const file = items[i].getAsFile();
+        if (file) files.push(file);
+      }
+    }
+    if (files.length > 0) {
+      e.preventDefault();
+      const urls = await compressFilesList(files);
+      if (urls.length > 0) onImages(urls);
+    }
+  };
 
   useEffect(() => {
     const unsub = onAuthStateChanged(auth, async (fbUser) => {
@@ -305,6 +374,26 @@ export function App() {
     [notifications]
   );
 
+  // Расчёт индикатора загрузки команды
+  const teamWorkload = useMemo(() => {
+    return approvedUsers.map((u) => {
+      const userTasks = tasks.filter((tk) => tk.assigneeUid === u.uid && tk.status !== 'выполнено');
+      const urgentCount = userTasks.filter((tk) => tk.priority <= 1).length;
+      const loggedHours = tasks.reduce((sum, tk) => {
+        const logs = (tk.dailyLogs || []).filter((dl) => dl.authorUid === u.uid);
+        return sum + logs.reduce((acc, dl) => acc + parseHours(dl.timeSpent), 0);
+      }, 0);
+      const loadPercent = Math.min(100, Math.round((userTasks.length / 8) * 100));
+      return {
+        user: u,
+        activeCount: userTasks.length,
+        urgentCount,
+        loggedHours,
+        loadPercent,
+      };
+    });
+  }, [approvedUsers, tasks]);
+
   const handleMarkAllNotifsRead = async () => {
     for (const n of notifications.filter((item) => !item.read)) {
       await updateDoc(doc(db, 'notifications', n.id), { read: true });
@@ -322,7 +411,7 @@ export function App() {
         name: String(lp.name || lp.title || 'Проект'),
         client: String(lp.client || ''),
         responsibleUid: currentUser.uid,
-        responsibleName: currentUser.fullName || currentUser.email,
+        responsibleName: actorLabel,
         coordinatorUid: '',
         coordinatorName: '',
         stage: PROJECT_STAGES.includes(lp.stage) ? lp.stage : 'WR',
@@ -340,6 +429,9 @@ export function App() {
               note: c.note || '',
             }))
           : [],
+        createdByUid: currentUser.uid,
+        createdByName: actorLabel,
+        updatedByName: actorLabel,
         updatedAt: new Date().toISOString(),
       };
       await setDoc(doc(db, 'projects', id), rec, { merge: true });
@@ -358,6 +450,10 @@ export function App() {
         participants: String(lm.participants || ''),
         decisions: String(lm.decisions || lm.notes || ''),
         actionItems: String(lm.actionItems || ''),
+        screenshots: [],
+        resolved: false,
+        createdByUid: currentUser.uid,
+        createdByName: actorLabel,
         createdAt: lm.createdAt || new Date().toISOString(),
       };
       await setDoc(doc(db, 'meetings', id), rec, { merge: true });
@@ -366,7 +462,7 @@ export function App() {
 
     await writeAuditLog({
       actorUid: currentUser.uid,
-      actorName: currentUser.fullName || currentUser.email,
+      actorName: actorLabel,
       action: `Перенёс локальные данные в облако (${count} записей)`,
     });
     setLegacyData({ projects: [], meetings: [], tasks: [] });
@@ -390,19 +486,22 @@ export function App() {
       coordinatorName: coord ? coord.fullName || coord.email : '',
       stage: pStage,
       cadEnv: pCadEnv,
-      revitVersion: pCadEnv === 'AutoCAD' ? '' : pRevitVer,
+      revitVersion: pCadEnv === 'AutoCAD' ? '' : pRevitVer.trim() || '2024',
       folderPath: '',
       status: 'active',
       nextDeadline: '',
       generalNotes: '',
       checklist: [],
+      createdByUid: currentUser.uid,
+      createdByName: actorLabel,
+      updatedByName: actorLabel,
       updatedAt: new Date().toISOString(),
     };
 
     await setDoc(doc(db, 'projects', id), newProj);
     await writeAuditLog({
       actorUid: currentUser.uid,
-      actorName: currentUser.fullName || currentUser.email,
+      actorName: actorLabel,
       actorPc: currentUser.pcNumber,
       projectNum: newProj.number,
       action: `Создал проект #${newProj.number} (${newProj.name})`,
@@ -416,18 +515,23 @@ export function App() {
     setPClient('');
   };
 
-  const updateProjectField = async (proj: ProjectRecord, patch: Partial<ProjectRecord>, logAction?: string) => {
+  const updateProjectField = async (
+    proj: ProjectRecord,
+    patch: Partial<ProjectRecord>,
+    logAction?: string
+  ) => {
     if (!currentUser) return;
     const updated: ProjectRecord = {
       ...proj,
       ...patch,
+      updatedByName: actorLabel,
       updatedAt: new Date().toISOString(),
     };
     await setDoc(doc(db, 'projects', proj.id), updated, { merge: true });
     if (logAction) {
       await writeAuditLog({
         actorUid: currentUser.uid,
-        actorName: currentUser.fullName || currentUser.email,
+        actorName: actorLabel,
         actorPc: currentUser.pcNumber,
         projectNum: proj.number,
         action: logAction,
@@ -435,32 +539,56 @@ export function App() {
     }
   };
 
-  const handleCreateMeeting = async (e: React.FormEvent) => {
+  const handleCreateMeeting = async (e: React.FormEvent, forcedProjId?: string) => {
     e.preventDefault();
-    if (!currentUser || !mTitle.trim()) return;
-    const proj = projects.find((p) => p.id === mProjId);
+    if (!currentUser || (!mDecisions.trim() && !mTitle.trim())) return;
+    const targetProjId = forcedProjId || mProjId;
+    const proj = projects.find((p) => p.id === targetProjId);
     const id = `meet_${Date.now()}`;
     const rec: MeetingRecord = {
       id,
       date: mDate,
-      time: mTime,
+      time: '',
       projectId: proj?.id || '',
       projectNum: proj?.number || '',
-      title: mTitle.trim(),
-      participants: mParticipants.trim(),
+      title: mTitle.trim() || 'Плановая встреча',
+      participants: '',
       decisions: mDecisions.trim(),
-      actionItems: '',
+      actionItems: mActionItems.trim(),
+      screenshots: mScreenshots,
+      resolved: false,
+      createdByUid: currentUser.uid,
+      createdByName: actorLabel,
       createdAt: new Date().toISOString(),
     };
     await setDoc(doc(db, 'meetings', id), rec);
     await writeAuditLog({
       actorUid: currentUser.uid,
-      actorName: currentUser.fullName || currentUser.email,
+      actorName: actorLabel,
       projectNum: proj?.number,
-      action: `Добавил встречу: ${rec.title} (${rec.date})`,
+      action: `Добавил запись встречи (${rec.title}, ${rec.date})`,
+      details: rec.decisions.slice(0, 80),
     });
-    setMTitle('');
     setMDecisions('');
+    setMActionItems('');
+    setMScreenshots([]);
+  };
+
+  const updateMeetingField = async (
+    meeting: MeetingRecord,
+    patch: Partial<MeetingRecord>,
+    logAction?: string
+  ) => {
+    if (!currentUser) return;
+    await setDoc(doc(db, 'meetings', meeting.id), { ...meeting, ...patch }, { merge: true });
+    if (logAction) {
+      await writeAuditLog({
+        actorUid: currentUser.uid,
+        actorName: actorLabel,
+        projectNum: meeting.projectNum,
+        action: logAction,
+      });
+    }
   };
 
   if (!authReady) {
@@ -482,6 +610,41 @@ export function App() {
       p.number.toLowerCase().includes(searchQuery.toLowerCase()) ||
       p.name.toLowerCase().includes(searchQuery.toLowerCase()) ||
       p.client.toLowerCase().includes(searchQuery.toLowerCase())
+  );
+
+  const filteredMeetings = useMemo(() => {
+    return meetings.filter((m) => {
+      if (meetingFilterProj !== 'all' && m.projectNum !== meetingFilterProj) return false;
+      if (meetingFilterResolved === 'open' && m.resolved) return false;
+      if (meetingFilterResolved === 'resolved' && !m.resolved) return false;
+      if (meetingSearch.trim()) {
+        const q = meetingSearch.toLowerCase();
+        const hit =
+          (m.projectNum || '').toLowerCase().includes(q) ||
+          (m.title || '').toLowerCase().includes(q) ||
+          (m.decisions || '').toLowerCase().includes(q) ||
+          (m.actionItems || '').toLowerCase().includes(q) ||
+          (m.createdByName || '').toLowerCase().includes(q);
+        if (!hit) return false;
+      }
+      return true;
+    });
+  }, [meetings, meetingFilterProj, meetingFilterResolved, meetingSearch]);
+
+  const activeProjectTasks = useMemo(
+    () =>
+      activeProject
+        ? tasks.filter((tk) => tk.projectId === activeProject.id || tk.projectNum === activeProject.number)
+        : [],
+    [tasks, activeProject]
+  );
+
+  const activeProjectMeetings = useMemo(
+    () =>
+      activeProject
+        ? meetings.filter((m) => m.projectId === activeProject.id || m.projectNum === activeProject.number)
+        : [],
+    [meetings, activeProject]
   );
 
   const hasLegacyData =
@@ -536,7 +699,7 @@ export function App() {
             })}
           </nav>
 
-          {/* Правая часть: колокольчик + язык + профиль + выход */}
+          {/* Правая часть */}
           <div className="flex items-center gap-2 shrink-0 relative">
             <button
               type="button"
@@ -611,9 +774,7 @@ export function App() {
             </div>
 
             <div className="hidden md:flex flex-col text-right text-[11px] leading-tight">
-              <span className="font-bold text-slate-100">
-                {currentUser.fullName || currentUser.email}
-              </span>
+              <span className="font-bold text-slate-100">{actorLabel}</span>
               <span className="text-slate-400">
                 {currentUser.pcNumber ? `${currentUser.pcNumber} • ` : ''}
                 {currentUser.role === 'admin' ? 'Admin' : 'Engineer'}
@@ -634,7 +795,7 @@ export function App() {
 
       {/* ОСНОВНОЙ КОНТЕНТ */}
       <main className="max-w-7xl w-full mx-auto p-4 flex-1">
-        {/* 1. СВОДКА И КАЛЕНДАРЬ */}
+        {/* 1. СВОДКА, ЗАГРУЗКА КОМАНДЫ И ЛЕНТА АКТИВНОСТИ */}
         {activeTab === 'overview' && (
           <div className="space-y-4">
             <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
@@ -651,9 +812,9 @@ export function App() {
                 </div>
               </div>
               <div className="bg-white p-4 rounded-xl border border-slate-200 shadow-xs">
-                <div className="text-xs text-slate-500">На проверке / С замечаниями</div>
+                <div className="text-xs text-slate-500">Незакрытых замечаний со встреч</div>
                 <div className="text-2xl font-extrabold text-amber-600 mt-1">
-                  {tasks.filter((tk) => tk.reviewStatus !== 'проверено').length}
+                  {meetings.filter((m) => !m.resolved).length}
                 </div>
               </div>
               <div className="bg-white p-4 rounded-xl border border-slate-200 shadow-xs">
@@ -664,36 +825,66 @@ export function App() {
               </div>
             </div>
 
-            <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-              <div className="bg-white rounded-xl border border-slate-200 p-4 space-y-3">
-                <h3 className="font-bold text-sm text-slate-800">Ближайшие встречи</h3>
-                {meetings.length === 0 ? (
-                  <p className="text-xs text-slate-400">Встреч пока нет.</p>
-                ) : (
-                  <div className="divide-y divide-slate-100 text-xs">
-                    {meetings.slice(0, 6).map((m) => (
-                      <div key={m.id} className="py-2 flex items-center justify-between gap-2">
-                        <div>
-                          <span className="font-bold text-indigo-700 mr-2">
-                            {m.projectNum ? `#${m.projectNum}` : ''}
-                          </span>
-                          <span className="font-semibold text-slate-800">{m.title}</span>
-                        </div>
-                        <span className="font-mono text-slate-500">
-                          {m.date} {m.time}
-                        </span>
-                      </div>
-                    ))}
-                  </div>
-                )}
+            {/* Индикатор загрузки команды */}
+            <div className="bg-white rounded-xl border border-slate-200 p-4 space-y-3">
+              <div className="flex items-center justify-between">
+                <h3 className="font-bold text-sm text-slate-800 flex items-center gap-1.5">
+                  <UserCheck size={16} className="text-indigo-600" />
+                  Загрузка проектировщиков SUP
+                </h3>
+                <span className="text-[11px] text-slate-400">
+                  Активные задачи + учтённые часы
+                </span>
               </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-3 text-xs">
+                {teamWorkload.map((w) => (
+                  <div
+                    key={w.user.uid}
+                    className="p-3 rounded-xl border border-slate-200 bg-slate-50/70 space-y-2"
+                  >
+                    <div className="flex items-center justify-between">
+                      <span className="font-bold text-slate-900">
+                        {w.user.fullName || w.user.email}
+                      </span>
+                      <span className="text-[11px] font-semibold text-indigo-700">
+                        {w.activeCount} задач ({w.loggedHours.toFixed(1)} ч)
+                      </span>
+                    </div>
+                    <div className="w-full h-2 bg-slate-200 rounded-full overflow-hidden">
+                      <div
+                        style={{ width: `${w.loadPercent}%` }}
+                        className={`h-full rounded-full ${
+                          w.loadPercent >= 80
+                            ? 'bg-rose-500'
+                            : w.loadPercent >= 50
+                            ? 'bg-amber-500'
+                            : 'bg-emerald-500'
+                        }`}
+                      />
+                    </div>
+                    <div className="flex justify-between text-[11px] text-slate-500">
+                      <span>Срочных (P0–P1): {w.urgentCount}</span>
+                      <span>
+                        {w.loadPercent >= 80
+                          ? 'Высокая нагрузка'
+                          : w.loadPercent >= 40
+                          ? 'Оптимально'
+                          : 'Есть резерв'}
+                      </span>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
 
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+              {/* Срочные задачи */}
               <div className="bg-white rounded-xl border border-slate-200 p-4 space-y-3">
-                <h3 className="font-bold text-sm text-slate-800">Срочные задачи (P0–P1)</h3>
+                <h3 className="font-bold text-sm text-slate-800">Задачи в работе (по приоритету)</h3>
                 <div className="divide-y divide-slate-100 text-xs">
                   {tasks
                     .filter((tk) => tk.status !== 'выполнено')
-                    .slice(0, 6)
+                    .slice(0, 8)
                     .map((tk) => (
                       <div
                         key={tk.id}
@@ -703,9 +894,9 @@ export function App() {
                         }}
                         className="py-2 flex items-center justify-between gap-2 cursor-pointer hover:bg-slate-50 px-1 rounded"
                       >
-                        <div className="flex items-center gap-2">
+                        <div className="flex items-center gap-2 min-w-0">
                           <span
-                            className={`px-1.5 py-0.5 rounded font-bold text-[10px] ${
+                            className={`px-1.5 py-0.5 rounded font-bold text-[10px] shrink-0 ${
                               tk.priority === 0
                                 ? 'bg-rose-100 text-rose-700'
                                 : 'bg-indigo-100 text-indigo-700'
@@ -713,136 +904,363 @@ export function App() {
                           >
                             P{tk.priority}
                           </span>
-                          <span className="font-bold text-slate-700">#{tk.projectNum}</span>
-                          <span className="text-slate-800">{tk.title}</span>
+                          <span className="font-bold text-slate-700 shrink-0">#{tk.projectNum}</span>
+                          <span className="text-slate-800 truncate">{tk.title}</span>
                         </div>
-                        <span className="text-slate-500">{tk.assigneeName}</span>
+                        <span className="text-slate-500 shrink-0">{tk.assigneeName}</span>
                       </div>
                     ))}
                 </div>
+              </div>
+
+              {/* История активности по проектам */}
+              <div className="bg-white rounded-xl border border-slate-200 p-4 space-y-3">
+                <h3 className="font-bold text-sm text-slate-800 flex items-center gap-1.5">
+                  <Activity size={16} className="text-indigo-600" />
+                  Последние изменения по проектам
+                </h3>
+                {auditLogs.length === 0 ? (
+                  <p className="text-xs text-slate-400">Изменений пока нет.</p>
+                ) : (
+                  <div className="divide-y divide-slate-100 text-xs max-h-72 overflow-y-auto">
+                    {auditLogs.slice(0, 12).map((log) => (
+                      <div key={log.id} className="py-2 flex items-start justify-between gap-2">
+                        <div>
+                          <span className="font-bold text-slate-900">{log.actorName}</span>{' '}
+                          {log.projectNum && (
+                            <span className="px-1.5 py-0.2 rounded bg-indigo-50 text-indigo-700 font-bold text-[10px]">
+                              #{log.projectNum}
+                            </span>
+                          )}{' '}
+                          <span className="text-slate-700">{log.action}</span>
+                        </div>
+                        <span className="text-[10px] text-slate-400 font-mono shrink-0">
+                          {new Date(log.createdAt).toLocaleTimeString([], {
+                            hour: '2-digit',
+                            minute: '2-digit',
+                          })}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                )}
               </div>
             </div>
           </div>
         )}
 
-        {/* 2. ВСТРЕЧИ */}
+        {/* 2. ВСТРЕЧИ (ТАБЛИЧНЫЙ ВИД С КАРТИНКАМИ И ОТМЕТКОЙ ОБ ИСПРАВЛЕНИИ) */}
         {activeTab === 'meetings' && (
-          <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
+          <div className="space-y-4 text-xs">
+            {/* Форма быстрого добавления строки в таблицу встреч */}
             <form
-              onSubmit={handleCreateMeeting}
-              className="bg-white rounded-xl border border-slate-200 p-4 space-y-3 text-xs h-fit"
+              onSubmit={(e) => handleCreateMeeting(e)}
+              onPaste={(e) => handlePasteImages(e, (urls) => setMScreenshots((prev) => [...prev, ...urls]))}
+              className="bg-white rounded-xl border border-slate-200 p-4 space-y-3"
             >
-              <h3 className="font-bold text-sm text-slate-800">Новая встреча</h3>
-              <div className="grid grid-cols-2 gap-2">
-                <div>
-                  <label className="block font-semibold text-slate-600 mb-1">Дата</label>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h3 className="font-bold text-sm text-slate-800">
+                  Добавить запись в журнал встреч (поддерживается вставка скриншота Ctrl+V)
+                </h3>
+                <span className="text-[11px] text-slate-500">
+                  Автор записи: <b className="text-slate-800">{actorLabel}</b>
+                </span>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5">
+                <div className="sm:col-span-2">
+                  <label className="block text-[11px] font-semibold text-slate-500 mb-1">№ проекта</label>
+                  <select
+                    value={mProjId}
+                    onChange={(e) => setMProjId(e.target.value)}
+                    className="w-full px-2 py-1.5 border border-slate-300 rounded-lg font-bold"
+                  >
+                    <option value="">— Общая —</option>
+                    {projects.map((p) => (
+                      <option key={p.id} value={p.id}>
+                        #{p.number} — {p.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div className="sm:col-span-2">
+                  <label className="block text-[11px] font-semibold text-slate-500 mb-1">Дата</label>
                   <input
                     type="text"
                     value={mDate}
                     onChange={(e) => setMDate(e.target.value)}
-                    className="w-full px-2.5 py-1.5 border border-slate-300 rounded-lg"
+                    className="w-full px-2 py-1.5 border border-slate-300 rounded-lg font-mono"
                   />
                 </div>
-                <div>
-                  <label className="block font-semibold text-slate-600 mb-1">Время</label>
+
+                <div className="sm:col-span-2">
+                  <label className="block text-[11px] font-semibold text-slate-500 mb-1">
+                    Краткое описание
+                  </label>
                   <input
                     type="text"
-                    value={mTime}
-                    onChange={(e) => setMTime(e.target.value)}
+                    value={mTitle}
+                    onChange={(e) => setMTitle(e.target.value)}
+                    placeholder="Плановая встреча"
+                    className="w-full px-2 py-1.5 border border-slate-300 rounded-lg"
+                  />
+                </div>
+
+                <div className="sm:col-span-3">
+                  <label className="block text-[11px] font-semibold text-slate-500 mb-1">
+                    Что надо исправить
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={mDecisions}
+                    onChange={(e) => setMDecisions(e.target.value)}
+                    placeholder="Описание замечания / решения..."
+                    className="w-full px-2.5 py-1.5 border border-slate-300 rounded-lg"
+                  />
+                </div>
+
+                <div className="sm:col-span-3">
+                  <label className="block text-[11px] font-semibold text-slate-500 mb-1">
+                    Комментарии
+                  </label>
+                  <input
+                    type="text"
+                    value={mActionItems}
+                    onChange={(e) => setMActionItems(e.target.value)}
+                    placeholder="Примечание проектировщика..."
                     className="w-full px-2.5 py-1.5 border border-slate-300 rounded-lg"
                   />
                 </div>
               </div>
-              <div>
-                <label className="block font-semibold text-slate-600 mb-1">Проект</label>
-                <select
-                  value={mProjId}
-                  onChange={(e) => setMProjId(e.target.value)}
-                  className="w-full px-2.5 py-1.5 border border-slate-300 rounded-lg"
-                >
-                  <option value="">— Общая встреча —</option>
-                  {projects.map((p) => (
-                    <option key={p.id} value={p.id}>
-                      #{p.number} — {p.name}
-                    </option>
-                  ))}
-                </select>
-              </div>
-              <div>
-                <label className="block font-semibold text-slate-600 mb-1">Тема встречи</label>
-                <input
-                  type="text"
-                  required
-                  value={mTitle}
-                  onChange={(e) => setMTitle(e.target.value)}
-                  placeholder="Координация шахт / Зум с архитектором..."
-                  className="w-full px-2.5 py-1.5 border border-slate-300 rounded-lg"
-                />
-              </div>
-              <div>
-                <label className="block font-semibold text-slate-600 mb-1">Участники</label>
-                <input
-                  type="text"
-                  value={mParticipants}
-                  onChange={(e) => setMParticipants(e.target.value)}
-                  placeholder="Михаил, Алекс, Янив..."
-                  className="w-full px-2.5 py-1.5 border border-slate-300 rounded-lg"
-                />
-              </div>
-              <div>
-                <label className="block font-semibold text-slate-600 mb-1">Решения и заметки</label>
-                <textarea
-                  rows={3}
-                  value={mDecisions}
-                  onChange={(e) => setMDecisions(e.target.value)}
-                  className="w-full px-2.5 py-1.5 border border-slate-300 rounded-lg"
-                />
-              </div>
-              <button
-                type="submit"
-                className="w-full bg-indigo-600 hover:bg-indigo-700 text-white py-2 rounded-lg font-bold"
-              >
-                Добавить встречу
-              </button>
-            </form>
 
-            <div className="lg:col-span-2 space-y-3">
-              {meetings.map((m) => (
-                <div key={m.id} className="bg-white rounded-xl border border-slate-200 p-4 text-xs space-y-2">
-                  <div className="flex items-center justify-between">
-                    <div className="flex items-center gap-2">
-                      {m.projectNum && (
-                        <span className="px-2 py-0.5 rounded bg-indigo-50 text-indigo-700 font-bold">
-                          #{m.projectNum}
-                        </span>
-                      )}
-                      <span className="font-bold text-sm text-slate-900">{m.title}</span>
-                    </div>
-                    <div className="flex items-center gap-2">
-                      <span className="font-mono text-slate-500">
-                        {m.date} • {m.time}
-                      </span>
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                <div className="flex items-center gap-3 flex-wrap">
+                  <label className="cursor-pointer inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-100 hover:bg-indigo-50 text-indigo-700 font-semibold border border-slate-200">
+                    <ImageIcon size={14} />
+                    <span>+ Картинка (или Ctrl+V)</span>
+                    <input
+                      type="file"
+                      accept="image/*"
+                      multiple
+                      className="hidden"
+                      onChange={async (e) => {
+                        const urls = await compressFilesList(e.target.files);
+                        setMScreenshots((prev) => [...prev, ...urls]);
+                      }}
+                    />
+                  </label>
+
+                  {mScreenshots.map((src, i) => (
+                    <div key={i} className="relative group">
+                      <img
+                        src={src}
+                        alt="preview"
+                        className="w-14 h-10 object-cover rounded border border-slate-300"
+                      />
                       <button
                         type="button"
-                        onClick={() => deleteDoc(doc(db, 'meetings', m.id))}
-                        className="text-slate-400 hover:text-rose-600"
+                        onClick={() => setMScreenshots((prev) => prev.filter((_, idx) => idx !== i))}
+                        className="absolute -top-1.5 -right-1.5 bg-rose-600 text-white rounded-full p-0.5"
                       >
-                        <Trash2 size={14} />
+                        <X size={10} />
                       </button>
                     </div>
-                  </div>
-                  {m.participants && (
-                    <div className="text-slate-500">
-                      <b>Участники:</b> {m.participants}
-                    </div>
-                  )}
-                  {m.decisions && (
-                    <div className="bg-slate-50 p-2.5 rounded-lg border border-slate-100 whitespace-pre-wrap text-slate-700">
-                      {m.decisions}
-                    </div>
-                  )}
+                  ))}
                 </div>
-              ))}
+
+                <button
+                  type="submit"
+                  className="bg-indigo-600 hover:bg-indigo-700 text-white px-4 py-1.5 rounded-lg font-bold"
+                >
+                  + Добавить в таблицу
+                </button>
+              </div>
+            </form>
+
+            {/* Фильтры таблицы встреч */}
+            <div className="bg-white rounded-xl border border-slate-200 p-3 flex flex-wrap items-center gap-2.5">
+              <div className="relative flex-1 min-w-[200px] max-w-xs">
+                <Search size={14} className="absolute left-2.5 top-2.5 text-slate-400" />
+                <input
+                  type="text"
+                  value={meetingSearch}
+                  onChange={(e) => setMeetingSearch(e.target.value)}
+                  placeholder="Поиск по таблице встреч..."
+                  className="w-full pl-8 pr-2.5 py-1.5 border border-slate-300 rounded-lg"
+                />
+              </div>
+
+              <select
+                value={meetingFilterProj}
+                onChange={(e) => setMeetingFilterProj(e.target.value)}
+                className="px-2.5 py-1.5 border border-slate-300 rounded-lg font-semibold"
+              >
+                <option value="all">Все проекты</option>
+                {projects.map((p) => (
+                  <option key={p.id} value={p.number}>
+                    #{p.number} — {p.name}
+                  </option>
+                ))}
+              </select>
+
+              <select
+                value={meetingFilterResolved}
+                onChange={(e) => setMeetingFilterResolved(e.target.value as any)}
+                className="px-2.5 py-1.5 border border-slate-300 rounded-lg font-semibold"
+              >
+                <option value="all">Все статусы</option>
+                <option value="open">Не исправлено</option>
+                <option value="resolved">Исправлено ✓</option>
+              </select>
+            </div>
+
+            {/* Таблица встреч */}
+            <div className="bg-white rounded-xl border border-slate-200 overflow-x-auto">
+              <table className="w-full text-left border-collapse">
+                <thead>
+                  <tr className="bg-slate-800 text-white text-[11px] uppercase">
+                    <th className="p-2.5 border-r border-slate-700">№ проекта</th>
+                    <th className="p-2.5 border-r border-slate-700">Дата</th>
+                    <th className="p-2.5 border-r border-slate-700">Краткое описание</th>
+                    <th className="p-2.5 border-r border-slate-700 min-w-[220px]">Что надо исправить</th>
+                    <th className="p-2.5 border-r border-slate-700">Картинка (Ctrl+V)</th>
+                    <th className="p-2.5 border-r border-slate-700 text-center">Отметка об исправлении</th>
+                    <th className="p-2.5 border-r border-slate-700 min-w-[160px]">Комментарии</th>
+                    <th className="p-2.5 border-r border-slate-700">Добавил</th>
+                    <th className="p-2.5 text-center">×</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-200">
+                  {filteredMeetings.length === 0 ? (
+                    <tr>
+                      <td colSpan={9} className="p-8 text-center text-slate-400">
+                        Записей по выбранным фильтрам нет.
+                      </td>
+                    </tr>
+                  ) : (
+                    filteredMeetings.map((m) => (
+                      <tr
+                        key={m.id}
+                        onPaste={(e) =>
+                          handlePasteImages(e, (urls) =>
+                            updateMeetingField(m, {
+                              screenshots: [...(m.screenshots || []), ...urls],
+                            })
+                          )
+                        }
+                        className={`align-top hover:bg-slate-50 ${
+                          m.resolved ? 'bg-emerald-50/30' : ''
+                        }`}
+                      >
+                        <td className="p-2.5 font-extrabold text-indigo-700 whitespace-nowrap">
+                          {m.projectNum ? `#${m.projectNum}` : '—'}
+                        </td>
+                        <td className="p-2.5 font-mono text-slate-600 whitespace-nowrap">{m.date}</td>
+                        <td className="p-2.5 font-semibold text-slate-800">{m.title}</td>
+                        <td className="p-2.5">
+                          <textarea
+                            rows={2}
+                            value={m.decisions}
+                            onChange={(e) => updateMeetingField(m, { decisions: e.target.value })}
+                            className="w-full bg-transparent border border-transparent hover:border-slate-300 focus:bg-white focus:border-indigo-500 rounded p-1 text-slate-800"
+                          />
+                        </td>
+                        <td className="p-2.5">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            {(m.screenshots || []).map((img, i) => (
+                              <div key={i} className="relative group">
+                                <img
+                                  src={img}
+                                  onClick={() => setPreviewImage(img)}
+                                  alt="meeting"
+                                  className="w-16 h-12 object-cover rounded border border-slate-300 cursor-zoom-in"
+                                />
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    updateMeetingField(m, {
+                                      screenshots: (m.screenshots || []).filter((_, idx) => idx !== i),
+                                    })
+                                  }
+                                  className="absolute -top-1 -right-1 bg-rose-600 text-white rounded-full p-0.5 opacity-0 group-hover:opacity-100"
+                                >
+                                  <X size={9} />
+                                </button>
+                              </div>
+                            ))}
+                            <label
+                              title="Добавить фото или вставьте через Ctrl+V"
+                              className="cursor-pointer w-8 h-8 rounded border border-dashed border-slate-300 flex items-center justify-center text-slate-400 hover:text-indigo-600 hover:border-indigo-400"
+                            >
+                              <Plus size={14} />
+                              <input
+                                type="file"
+                                accept="image/*"
+                                multiple
+                                className="hidden"
+                                onChange={async (e) => {
+                                  const urls = await compressFilesList(e.target.files);
+                                  updateMeetingField(m, {
+                                    screenshots: [...(m.screenshots || []), ...urls],
+                                  });
+                                }}
+                              />
+                            </label>
+                          </div>
+                        </td>
+                        <td className="p-2.5 text-center">
+                          <label className="inline-flex flex-col items-center gap-1 cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={Boolean(m.resolved)}
+                              onChange={() => {
+                                const next = !m.resolved;
+                                updateMeetingField(
+                                  m,
+                                  {
+                                    resolved: next,
+                                    resolvedByName: next ? actorLabel : '',
+                                  },
+                                  `${next ? 'Отметил исправленным' : 'Снял отметку'} пункт встречи по #${m.projectNum || '—'}`
+                                );
+                              }}
+                              className="w-4 h-4 rounded text-emerald-600"
+                            />
+                            {m.resolved && m.resolvedByName && (
+                              <span className="text-[10px] text-emerald-700 font-semibold">
+                                {m.resolvedByName}
+                              </span>
+                            )}
+                          </label>
+                        </td>
+                        <td className="p-2.5">
+                          <textarea
+                            rows={2}
+                            value={m.actionItems || ''}
+                            onChange={(e) => updateMeetingField(m, { actionItems: e.target.value })}
+                            placeholder="Комментарий..."
+                            className="w-full bg-transparent border border-transparent hover:border-slate-300 focus:bg-white focus:border-indigo-500 rounded p-1 text-slate-600"
+                          />
+                        </td>
+                        <td className="p-2.5 text-[11px] text-slate-600 whitespace-nowrap">
+                          {m.createdByName || '—'}
+                        </td>
+                        <td className="p-2.5 text-center">
+                          <button
+                            type="button"
+                            onClick={() => deleteDoc(doc(db, 'meetings', m.id))}
+                            className="text-slate-400 hover:text-rose-600"
+                          >
+                            <Trash2 size={14} />
+                          </button>
+                        </td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+              </table>
             </div>
           </div>
         )}
@@ -850,6 +1268,12 @@ export function App() {
         {/* 3. СТАТУС ПРОЕКТА */}
         {activeTab === 'projects' && (
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
+            <datalist id="revit-versions-list">
+              {REVIT_VERSIONS.map((v) => (
+                <option key={v} value={v} />
+              ))}
+            </datalist>
+
             <div className="lg:col-span-4 space-y-3">
               <div className="bg-white p-3 rounded-xl border border-slate-200 space-y-2">
                 <div className="flex items-center gap-2">
@@ -926,17 +1350,14 @@ export function App() {
                         ))}
                       </select>
                       {pCadEnv !== 'AutoCAD' && (
-                        <select
+                        <input
+                          type="text"
+                          list="revit-versions-list"
                           value={pRevitVer}
                           onChange={(e) => setPRevitVer(e.target.value)}
-                          className="px-2 py-1.5 border border-slate-300 rounded-lg"
-                        >
-                          {REVIT_VERSIONS.map((v) => (
-                            <option key={v} value={v}>
-                              Revit {v}
-                            </option>
-                          ))}
-                        </select>
+                          placeholder="Revit 2024"
+                          className="px-2 py-1.5 border border-slate-300 rounded-lg font-semibold"
+                        />
                       )}
                     </div>
                     <div className="grid grid-cols-2 gap-2">
@@ -1037,15 +1458,29 @@ export function App() {
                           className="text-base font-bold text-slate-900 border-b border-transparent hover:border-slate-300 focus:border-indigo-500 focus:outline-none"
                         />
                       </div>
-                      <div className="text-slate-500 mt-1">
-                        Заказчик / Архитектор:{' '}
-                        <input
-                          type="text"
-                          value={activeProject.client}
-                          onChange={(e) => updateProjectField(activeProject, { client: e.target.value })}
-                          placeholder="Указать..."
-                          className="border-b border-slate-200 px-1 text-slate-700 focus:outline-none"
-                        />
+                      <div className="text-slate-500 mt-1 flex flex-wrap items-center gap-3">
+                        <span>
+                          Заказчик / Архитектор:{' '}
+                          <input
+                            type="text"
+                            value={activeProject.client}
+                            onChange={(e) =>
+                              updateProjectField(activeProject, { client: e.target.value })
+                            }
+                            placeholder="Указать..."
+                            className="border-b border-slate-200 px-1 text-slate-700 focus:outline-none"
+                          />
+                        </span>
+                        {activeProject.createdByName && (
+                          <span className="text-[11px] bg-slate-100 px-2 py-0.5 rounded">
+                            Создал: <b>{activeProject.createdByName}</b>
+                          </span>
+                        )}
+                        {activeProject.updatedByName && (
+                          <span className="text-[11px] bg-indigo-50 text-indigo-800 px-2 py-0.5 rounded">
+                            Изменил: <b>{activeProject.updatedByName}</b>
+                          </span>
+                        )}
                       </div>
                     </div>
 
@@ -1064,6 +1499,7 @@ export function App() {
                     )}
                   </div>
 
+                  {/* Шаблон параметров проекта */}
                   <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-3 bg-slate-50 p-3.5 rounded-xl border border-slate-200/80">
                     <div>
                       <label className="block text-[11px] font-semibold text-slate-500 mb-1">
@@ -1090,7 +1526,7 @@ export function App() {
 
                     <div>
                       <label className="block text-[11px] font-semibold text-slate-500 mb-1">
-                        Среда проектирования
+                        Среда и версия Revit
                       </label>
                       <div className="flex gap-1.5">
                         <select
@@ -1111,19 +1547,20 @@ export function App() {
                           ))}
                         </select>
                         {activeProject.cadEnv !== 'AutoCAD' && (
-                          <select
-                            value={activeProject.revitVersion || '2024'}
+                          <input
+                            type="text"
+                            list="revit-versions-list"
+                            value={activeProject.revitVersion || ''}
                             onChange={(e) =>
-                              updateProjectField(activeProject, { revitVersion: e.target.value })
+                              updateProjectField(
+                                activeProject,
+                                { revitVersion: e.target.value },
+                                `Указал версию Revit ${e.target.value} для #${activeProject.number}`
+                              )
                             }
-                            className="w-20 px-1.5 py-1.5 bg-white border border-slate-300 rounded-lg font-semibold"
-                          >
-                            {REVIT_VERSIONS.map((v) => (
-                              <option key={v} value={v}>
-                                {v}
-                              </option>
-                            ))}
-                          </select>
+                            placeholder="Версия"
+                            className="w-24 px-2 py-1.5 bg-white border border-slate-300 rounded-lg font-bold text-center"
+                          />
                         )}
                       </div>
                     </div>
@@ -1135,7 +1572,11 @@ export function App() {
                       <select
                         value={activeProject.status}
                         onChange={(e) =>
-                          updateProjectField(activeProject, { status: e.target.value as any })
+                          updateProjectField(
+                            activeProject,
+                            { status: e.target.value as any },
+                            `Изменил статус проекта #${activeProject.number} на ${e.target.value}`
+                          )
                         }
                         className="w-full px-2.5 py-1.5 bg-white border border-slate-300 rounded-lg font-semibold"
                       >
@@ -1217,110 +1658,308 @@ export function App() {
                     </div>
                   </div>
 
-                  <div>
-                    <label className="block font-bold text-slate-700 mb-1">
-                      Общая информация и вводные по проекту
-                    </label>
-                    <textarea
-                      rows={3}
-                      value={activeProject.generalNotes || ''}
-                      onChange={(e) =>
-                        updateProjectField(activeProject, { generalNotes: e.target.value })
-                      }
-                      placeholder="Отметки, приямки, требования консультантов, ссылки на сервер..."
-                      className="w-full p-2.5 border border-slate-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-indigo-500"
-                    />
+                  {/* Внутренние вкладки проекта: Чек-лист | Задачи проекта | Встречи проекта */}
+                  <div className="flex items-center gap-2 border-b border-slate-200 pb-2">
+                    <button
+                      type="button"
+                      onClick={() => setProjectSubTab('checklist')}
+                      className={`px-3 py-1.5 rounded-lg font-bold ${
+                        projectSubTab === 'checklist'
+                          ? 'bg-indigo-600 text-white'
+                          : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                      }`}
+                    >
+                      Чек-лист и вводные ({(activeProject.checklist || []).length})
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setProjectSubTab('tasks')}
+                      className={`px-3 py-1.5 rounded-lg font-bold ${
+                        projectSubTab === 'tasks'
+                          ? 'bg-indigo-600 text-white'
+                          : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                      }`}
+                    >
+                      Задачи по проекту ({activeProjectTasks.length})
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setProjectSubTab('meetings')}
+                      className={`px-3 py-1.5 rounded-lg font-bold ${
+                        projectSubTab === 'meetings'
+                          ? 'bg-indigo-600 text-white'
+                          : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                      }`}
+                    >
+                      Встречи по проекту ({activeProjectMeetings.length})
+                    </button>
                   </div>
 
-                  <div className="space-y-2">
-                    <div className="font-bold text-slate-800">
-                      Чек-лист и этапы выполнения ({(activeProject.checklist || []).filter((c) => c.done).length}/
-                      {(activeProject.checklist || []).length})
-                    </div>
-                    <div className="flex gap-2">
-                      <input
-                        type="text"
-                        value={newCheckItem}
-                        onChange={(e) => setNewCheckItem(e.target.value)}
-                        onKeyDown={(e) => {
-                          if (e.key === 'Enter' && newCheckItem.trim()) {
-                            e.preventDefault();
-                            const next = [
-                              ...(activeProject.checklist || []),
-                              { id: `chk_${Date.now()}`, text: newCheckItem.trim(), done: false },
-                            ];
-                            updateProjectField(activeProject, { checklist: next });
-                            setNewCheckItem('');
+                  {/* Подвкладка 1: Вводные и чек-лист */}
+                  {projectSubTab === 'checklist' && (
+                    <div className="space-y-4">
+                      <div>
+                        <label className="block font-bold text-slate-700 mb-1">
+                          Общая информация и вводные по проекту
+                        </label>
+                        <textarea
+                          rows={3}
+                          value={activeProject.generalNotes || ''}
+                          onChange={(e) =>
+                            updateProjectField(activeProject, { generalNotes: e.target.value })
                           }
-                        }}
-                        placeholder="Добавить пункт чек-листа (например: Расстановка спринклеров -2 этаж)..."
-                        className="flex-1 px-3 py-1.5 border border-slate-300 rounded-lg"
-                      />
-                      <button
-                        type="button"
-                        onClick={() => {
-                          if (!newCheckItem.trim()) return;
-                          const next = [
-                            ...(activeProject.checklist || []),
-                            { id: `chk_${Date.now()}`, text: newCheckItem.trim(), done: false },
-                          ];
-                          updateProjectField(activeProject, { checklist: next });
-                          setNewCheckItem('');
-                        }}
-                        className="bg-indigo-600 text-white px-3 py-1.5 rounded-lg font-bold"
-                      >
-                        Добавить
-                      </button>
-                    </div>
+                          placeholder="Отметки, приямки, требования консультантов, ссылки на сервер..."
+                          className="w-full p-2.5 border border-slate-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                        />
+                      </div>
 
-                    <div className="divide-y divide-slate-100 border border-slate-200 rounded-xl overflow-hidden">
-                      {(activeProject.checklist || []).length === 0 ? (
-                        <div className="p-4 text-center text-slate-400">Пунктов пока нет.</div>
-                      ) : (
-                        activeProject.checklist.map((item, idx) => (
-                          <div
-                            key={item.id}
-                            className="p-2.5 flex items-center justify-between gap-2 bg-white hover:bg-slate-50"
-                          >
-                            <label className="flex items-center gap-2.5 cursor-pointer flex-1">
-                              <input
-                                type="checkbox"
-                                checked={item.done}
-                                onChange={() => {
-                                  const next = activeProject.checklist.map((c, i) =>
-                                    i === idx ? { ...c, done: !c.done } : c
-                                  );
-                                  updateProjectField(
-                                    activeProject,
-                                    { checklist: next },
-                                    `${!item.done ? 'Выполнил' : 'Снял отметку'} пункт чек-листа в #${activeProject.number}: ${item.text}`
-                                  );
-                                }}
-                                className="w-4 h-4 rounded text-indigo-600"
-                              />
-                              <span
-                                className={
-                                  item.done ? 'line-through text-slate-400' : 'text-slate-800 font-medium'
-                                }
-                              >
-                                {item.text}
-                              </span>
-                            </label>
-                            <button
-                              type="button"
-                              onClick={() => {
-                                const next = activeProject.checklist.filter((_, i) => i !== idx);
+                      <div className="space-y-2">
+                        <div className="font-bold text-slate-800">
+                          Чек-лист и этапы выполнения (
+                          {(activeProject.checklist || []).filter((c) => c.done).length}/
+                          {(activeProject.checklist || []).length})
+                        </div>
+                        <div className="flex gap-2">
+                          <input
+                            type="text"
+                            value={newCheckItem}
+                            onChange={(e) => setNewCheckItem(e.target.value)}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter' && newCheckItem.trim()) {
+                                e.preventDefault();
+                                const next = [
+                                  ...(activeProject.checklist || []),
+                                  { id: `chk_${Date.now()}`, text: newCheckItem.trim(), done: false },
+                                ];
                                 updateProjectField(activeProject, { checklist: next });
+                                setNewCheckItem('');
+                              }
+                            }}
+                            placeholder="Добавить пункт чек-листа (например: Расстановка спринклеров -2 этаж)..."
+                            className="flex-1 px-3 py-1.5 border border-slate-300 rounded-lg"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (!newCheckItem.trim()) return;
+                              const next = [
+                                ...(activeProject.checklist || []),
+                                { id: `chk_${Date.now()}`, text: newCheckItem.trim(), done: false },
+                              ];
+                              updateProjectField(activeProject, { checklist: next });
+                              setNewCheckItem('');
+                            }}
+                            className="bg-indigo-600 text-white px-3 py-1.5 rounded-lg font-bold"
+                          >
+                            Добавить
+                          </button>
+                        </div>
+
+                        <div className="divide-y divide-slate-100 border border-slate-200 rounded-xl overflow-hidden">
+                          {(activeProject.checklist || []).length === 0 ? (
+                            <div className="p-4 text-center text-slate-400">Пунктов пока нет.</div>
+                          ) : (
+                            activeProject.checklist.map((item, idx) => (
+                              <div
+                                key={item.id}
+                                className="p-2.5 flex items-center justify-between gap-2 bg-white hover:bg-slate-50"
+                              >
+                                <label className="flex items-center gap-2.5 cursor-pointer flex-1">
+                                  <input
+                                    type="checkbox"
+                                    checked={item.done}
+                                    onChange={() => {
+                                      const next = activeProject.checklist.map((c, i) =>
+                                        i === idx
+                                          ? {
+                                              ...c,
+                                              done: !c.done,
+                                              doneBy: !c.done ? actorLabel : '',
+                                              doneAt: !c.done ? todayFormatted() : '',
+                                            }
+                                          : c
+                                      );
+                                      updateProjectField(
+                                        activeProject,
+                                        { checklist: next },
+                                        `${!item.done ? 'Выполнил' : 'Снял отметку'} пункт чек-листа в #${activeProject.number}: ${item.text}`
+                                      );
+                                    }}
+                                    className="w-4 h-4 rounded text-indigo-600"
+                                  />
+                                  <span
+                                    className={
+                                      item.done
+                                        ? 'line-through text-slate-400'
+                                        : 'text-slate-800 font-medium'
+                                    }
+                                  >
+                                    {item.text}
+                                  </span>
+                                  {item.done && item.doneBy && (
+                                    <span className="text-[10px] text-emerald-700 bg-emerald-50 px-1.5 py-0.5 rounded">
+                                      ✓ {item.doneBy}
+                                    </span>
+                                  )}
+                                </label>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    const next = activeProject.checklist.filter((_, i) => i !== idx);
+                                    updateProjectField(activeProject, { checklist: next });
+                                  }}
+                                  className="text-slate-400 hover:text-rose-600"
+                                >
+                                  <Trash2 size={13} />
+                                </button>
+                              </div>
+                            ))
+                          )}
+                        </div>
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Подвкладка 2: Задачи по выбранному проекту */}
+                  {projectSubTab === 'tasks' && (
+                    <div className="space-y-3">
+                      <div className="flex items-center justify-between">
+                        <span className="font-bold text-slate-800">
+                          Все задачи по проекту #{activeProject.number}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => setActiveTab('tasks')}
+                          className="bg-indigo-600 text-white px-3 py-1 rounded-lg font-bold"
+                        >
+                          Перейти в задачи →
+                        </button>
+                      </div>
+                      {activeProjectTasks.length === 0 ? (
+                        <div className="p-6 text-center text-slate-400 border border-slate-200 rounded-xl">
+                          Задач по этому проекту пока нет.
+                        </div>
+                      ) : (
+                        <div className="divide-y divide-slate-100 border border-slate-200 rounded-xl overflow-hidden">
+                          {activeProjectTasks.map((tk) => (
+                            <div
+                              key={tk.id}
+                              onClick={() => {
+                                setSelectedTaskId(tk.id);
+                                setActiveTab('tasks');
                               }}
-                              className="text-slate-400 hover:text-rose-600"
+                              className="p-3 bg-white hover:bg-indigo-50/50 cursor-pointer flex items-center justify-between gap-2"
                             >
-                              <Trash2 size={13} />
-                            </button>
-                          </div>
-                        ))
+                              <div>
+                                <div className="font-bold text-slate-900">
+                                  [P{tk.priority}] {tk.title}
+                                </div>
+                                <div className="text-[11px] text-slate-500 mt-0.5">
+                                  Исп: {tk.assigneeName} • Создал: {tk.createdByName || '—'}
+                                </div>
+                              </div>
+                              <span
+                                className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                                  tk.status === 'выполнено'
+                                    ? 'bg-emerald-100 text-emerald-800'
+                                    : 'bg-amber-100 text-amber-800'
+                                }`}
+                              >
+                                {tk.status}
+                              </span>
+                            </div>
+                          ))}
+                        </div>
                       )}
                     </div>
-                  </div>
+                  )}
+
+                  {/* Подвкладка 3: Встречи по выбранному проекту */}
+                  {projectSubTab === 'meetings' && (
+                    <div className="space-y-3">
+                      <form
+                        onSubmit={(e) => handleCreateMeeting(e, activeProject.id)}
+                        onPaste={(e) =>
+                          handlePasteImages(e, (urls) => setMScreenshots((prev) => [...prev, ...urls]))
+                        }
+                        className="bg-slate-50 p-3 rounded-xl border border-slate-200 space-y-2"
+                      >
+                        <div className="font-bold text-slate-800">
+                          Быстро добавить запись встречи по #{activeProject.number} (Ctrl+V для фото)
+                        </div>
+                        <div className="grid grid-cols-1 sm:grid-cols-4 gap-2">
+                          <input
+                            type="text"
+                            value={mDate}
+                            onChange={(e) => setMDate(e.target.value)}
+                            className="px-2 py-1.5 bg-white border border-slate-300 rounded-lg font-mono"
+                          />
+                          <input
+                            type="text"
+                            required
+                            value={mDecisions}
+                            onChange={(e) => setMDecisions(e.target.value)}
+                            placeholder="Что надо исправить..."
+                            className="sm:col-span-2 px-2.5 py-1.5 bg-white border border-slate-300 rounded-lg"
+                          />
+                          <button
+                            type="submit"
+                            className="bg-indigo-600 text-white rounded-lg font-bold py-1.5"
+                          >
+                            + Добавить
+                          </button>
+                        </div>
+                      </form>
+
+                      {activeProjectMeetings.length === 0 ? (
+                        <div className="p-6 text-center text-slate-400 border border-slate-200 rounded-xl">
+                          Записей встреч по этому проекту пока нет.
+                        </div>
+                      ) : (
+                        <div className="divide-y divide-slate-200 border border-slate-200 rounded-xl overflow-hidden">
+                          {activeProjectMeetings.map((m) => (
+                            <div key={m.id} className="p-3 bg-white flex items-start justify-between gap-2">
+                              <div className="space-y-1">
+                                <div className="flex items-center gap-2">
+                                  <input
+                                    type="checkbox"
+                                    checked={Boolean(m.resolved)}
+                                    onChange={() =>
+                                      updateMeetingField(m, {
+                                        resolved: !m.resolved,
+                                        resolvedByName: !m.resolved ? actorLabel : '',
+                                      })
+                                    }
+                                  />
+                                  <span className="font-mono text-slate-500">{m.date}</span>
+                                  <span className="font-bold text-slate-800">{m.title}</span>
+                                  <span className="text-[10px] text-slate-400">
+                                    (добавил: {m.createdByName || '—'})
+                                  </span>
+                                </div>
+                                <div className={m.resolved ? 'line-through text-slate-400' : 'text-slate-700'}>
+                                  {m.decisions}
+                                </div>
+                                {(m.screenshots || []).length > 0 && (
+                                  <div className="flex gap-1.5 pt-1">
+                                    {m.screenshots!.map((img, i) => (
+                                      <img
+                                        key={i}
+                                        src={img}
+                                        onClick={() => setPreviewImage(img)}
+                                        alt="shot"
+                                        className="w-16 h-12 object-cover rounded border border-slate-300 cursor-zoom-in"
+                                      />
+                                    ))}
+                                  </div>
+                                )}
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  )}
                 </div>
               )}
             </div>
@@ -1343,7 +1982,14 @@ export function App() {
         )}
 
         {/* 5. ЕЖЕНЕДЕЛЬНЫЕ ОТЧЁТЫ */}
-        {activeTab === 'reports' && <WeeklyReports lang={lang} tasks={tasks} users={users} />}
+        {activeTab === 'reports' && (
+          <WeeklyReports
+            lang={lang}
+            tasks={tasks}
+            users={users}
+            onPreviewImage={(src) => setPreviewImage(src)}
+          />
+        )}
 
         {/* 6. КОМАНДА И АДМИН-ПАНЕЛЬ */}
         {activeTab === 'admin' && (
