@@ -12,6 +12,7 @@ import {
   Image as ImageIcon,
   FolderKanban,
   Link2,
+  Check,
 } from 'lucide-react';
 import { doc, setDoc, deleteDoc, collection } from 'firebase/firestore';
 import { db, writeAuditLog, compressScreenshotWebP } from '../firebase';
@@ -43,6 +44,7 @@ interface TasksModuleProps {
 }
 
 const TASK_STATUSES: TaskStatus[] = [
+  '',
   'Bank',
   'Pause',
   'Working',
@@ -53,8 +55,8 @@ const TASK_STATUSES: TaskStatus[] = [
   'Hold',
 ];
 
-const REVIEW_STATUSES: ReviewStatus[] = ['Resend', 'Done', 'No Need', 'Not Reviewed'];
-const DISTRIBUTION_STATUSES: DistributionStatus[] = ['In progress', 'Done', 'No need'];
+const REVIEW_STATUSES: ReviewStatus[] = ['', 'Resend', 'Done', 'No Need', 'Not Reviewed'];
+const DISTRIBUTION_STATUSES: DistributionStatus[] = ['', 'In progress', 'Done', 'No need'];
 const FORMAT_OPTIONS = ['PDF', 'DWF', 'DWG', 'IFC', 'NWC', 'Report'];
 
 const DUE_REASON_OPTIONS: DueReasonOption[] = [
@@ -74,8 +76,8 @@ const todayFormatted = () => {
   return `${dd}/${mm}/${yyyy}`;
 };
 
-// Нормализация старых русских значений статусов из базы к новым значениям AT
 const normalizeTaskStatus = (raw: string): TaskStatus => {
+  if (!raw) return '';
   switch (raw) {
     case 'Банк':
       return 'Bank';
@@ -91,11 +93,12 @@ const normalizeTaskStatus = (raw: string): TaskStatus => {
     case 'ожидание':
       return 'Hold';
     default:
-      return (TASK_STATUSES.includes(raw as TaskStatus) ? raw : 'Working') as TaskStatus;
+      return (TASK_STATUSES.includes(raw as TaskStatus) ? raw : '') as TaskStatus;
   }
 };
 
 const normalizeReviewStatus = (raw: string): ReviewStatus => {
+  if (!raw) return '';
   switch (raw) {
     case 'на доработку':
       return 'Resend';
@@ -106,13 +109,12 @@ const normalizeReviewStatus = (raw: string): ReviewStatus => {
     case 'не проверено':
       return 'Not Reviewed';
     default:
-      return (REVIEW_STATUSES.includes(raw as ReviewStatus)
-        ? raw
-        : 'Not Reviewed') as ReviewStatus;
+      return (REVIEW_STATUSES.includes(raw as ReviewStatus) ? raw : '') as ReviewStatus;
   }
 };
 
 const normalizeDistributionStatus = (raw: string): DistributionStatus => {
+  if (!raw) return '';
   switch (raw) {
     case 'в процессе':
       return 'In progress';
@@ -123,7 +125,7 @@ const normalizeDistributionStatus = (raw: string): DistributionStatus => {
     default:
       return (DISTRIBUTION_STATUSES.includes(raw as DistributionStatus)
         ? raw
-        : 'In progress') as DistributionStatus;
+        : '') as DistributionStatus;
   }
 };
 
@@ -147,7 +149,7 @@ const statusBadgeStyle = (st: string) => {
     case 'Hold':
       return 'bg-[#5c626d] text-white';
     default:
-      return 'bg-slate-600 text-white';
+      return 'bg-slate-100 text-slate-600 border border-slate-300';
   }
 };
 
@@ -163,7 +165,7 @@ const reviewBadgeStyle = (rev: string) => {
     case 'Not Reviewed':
       return 'bg-[#b5123b] text-white';
     default:
-      return 'bg-slate-200 text-slate-700';
+      return 'bg-slate-100 text-slate-600 border border-slate-300';
   }
 };
 
@@ -177,7 +179,7 @@ const distBadgeStyle = (dist: string) => {
     case 'No need':
       return 'bg-[#1668dc] text-white';
     default:
-      return 'bg-slate-100 text-slate-700';
+      return 'bg-slate-100 text-slate-600 border border-slate-300';
   }
 };
 
@@ -253,7 +255,10 @@ export const TasksModule: React.FC<TasksModuleProps> = ({
       if (hideDone && (normStatus === 'Done' || normStatus === 'Done (C)')) return false;
       if (filterUserUid !== 'all' && tk.assigneeUid !== filterUserUid) return false;
       if (filterProjNum !== 'all' && tk.projectNum !== filterProjNum) return false;
-      if (filterStatus !== 'all' && normStatus !== filterStatus) return false;
+      if (filterStatus === '__empty__' && normStatus !== '') return false;
+      if (filterStatus !== 'all' && filterStatus !== '__empty__' && normStatus !== filterStatus) {
+        return false;
+      }
       if (search.trim()) {
         const q = search.toLowerCase();
         const match =
@@ -278,7 +283,12 @@ export const TasksModule: React.FC<TasksModuleProps> = ({
     );
   }, [projects, selectedTask]);
 
-  const sendNotification = async (recipientUid: string, title: string, body: string, task: EngineeringTask) => {
+  const sendNotification = async (
+    recipientUid: string,
+    title: string,
+    body: string,
+    task: EngineeringTask
+  ) => {
     if (!recipientUid || recipientUid === currentUser.uid) return;
     const notifRef = doc(collection(db, 'notifications'));
     await setDoc(notifRef, {
@@ -311,10 +321,10 @@ export const TasksModule: React.FC<TasksModuleProps> = ({
       dueDate: '',
       dueReason: '',
       dueReasons: [],
-      status: 'Working',
+      status: '',
       timeSpent: '',
-      review: 'Not Reviewed',
-      distribution: 'In progress',
+      review: '',
+      distribution: '',
       format: ['PDF', 'DWF'],
       moreInfo: '',
       subtasks: [],
@@ -369,7 +379,6 @@ export const TasksModule: React.FC<TasksModuleProps> = ({
     }
   };
 
-  // Синхронизация выполнения подзадачи с чек-листом статуса проекта
   const syncProjectChecklistStatus = async (
     project: ProjectRecord | undefined,
     sectionId: string | undefined,
@@ -385,8 +394,8 @@ export const TasksModule: React.FC<TasksModuleProps> = ({
           it.id === itemId
             ? {
                 ...it,
-                status: done ? ('Выполнено' as const) : ('В работе' as const),
-                updatedAt: new Date().toISOString(),
+                status: done ? ('Выполнено' as const) : ('' as const),
+                updatedAt: todayFormatted(),
               }
             : it
         ),
@@ -440,9 +449,10 @@ export const TasksModule: React.FC<TasksModuleProps> = ({
     );
     if (exists) return;
 
+    const cleanTitle = itemTitle.trim() || 'Пункт чек-листа';
     const sub: TaskSubtask = {
       id: `sub_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
-      text: `[${sectionTitle}] ${itemTitle}`,
+      text: `[${sectionTitle}] ${cleanTitle}`,
       done: alreadyDone,
       doneBy: alreadyDone ? actorName : '',
       doneAt: alreadyDone ? todayFormatted() : '',
@@ -453,7 +463,7 @@ export const TasksModule: React.FC<TasksModuleProps> = ({
     await updateTask(
       task,
       { subtasks: [...(task.subtasks || []), sub] },
-      `Привязал пункт чек-листа проекта «${itemTitle}» к задаче «${task.title}»`
+      `Привязал пункт чек-листа проекта «${cleanTitle}» к задаче «${task.title}»`
     );
   };
 
@@ -586,7 +596,7 @@ export const TasksModule: React.FC<TasksModuleProps> = ({
               type="text"
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              placeholder="Поиск задачи, проекта..."
+              placeholder={t(lang, 'searchPlaceholder')}
               className="pl-8 pr-3 py-1.5 bg-slate-50 border border-slate-200 rounded-xl w-52 focus:bg-white focus:border-indigo-500 focus:outline-none"
             />
           </div>
@@ -596,7 +606,7 @@ export const TasksModule: React.FC<TasksModuleProps> = ({
             onChange={(e) => setFilterUserUid(e.target.value)}
             className="px-2.5 py-1.5 bg-slate-50 border border-slate-200 rounded-xl font-medium"
           >
-            <option value="all">Все инженеры</option>
+            <option value="all">{t(lang, 'allEngineers')}</option>
             {approvedUsers.map((u) => (
               <option key={u.uid} value={u.uid}>
                 {u.fullName || u.email}
@@ -609,7 +619,7 @@ export const TasksModule: React.FC<TasksModuleProps> = ({
             onChange={(e) => setFilterProjNum(e.target.value)}
             className="px-2.5 py-1.5 bg-slate-50 border border-slate-200 rounded-xl font-medium"
           >
-            <option value="all">Все проекты</option>
+            <option value="all">{t(lang, 'allProjects')}</option>
             {projects.map((p) => (
               <option key={p.id} value={p.number}>
                 #{p.number} — {p.name}
@@ -622,8 +632,9 @@ export const TasksModule: React.FC<TasksModuleProps> = ({
             onChange={(e) => setFilterStatus(e.target.value)}
             className="px-2.5 py-1.5 bg-slate-50 border border-slate-200 rounded-xl font-medium"
           >
-            <option value="all">Все статусы</option>
-            {TASK_STATUSES.map((st) => (
+            <option value="all">{t(lang, 'allStatuses')}</option>
+            <option value="__empty__">{t(lang, 'noStatusLabel')}</option>
+            {TASK_STATUSES.filter((s) => s !== '').map((st) => (
               <option key={st} value={st}>
                 {st}
               </option>
@@ -637,7 +648,7 @@ export const TasksModule: React.FC<TasksModuleProps> = ({
               onChange={(e) => setHideDone(e.target.checked)}
               className="rounded text-indigo-600"
             />
-            <span>Скрыть Done</span>
+            <span>{t(lang, 'hideDone')}</span>
           </label>
         </div>
 
@@ -650,7 +661,7 @@ export const TasksModule: React.FC<TasksModuleProps> = ({
         </button>
       </div>
 
-      {/* ТАБЛИЦА ЗАДАЧ БЕЗ КОЛОНКИ MEETING */}
+      {/* ТАБЛИЦА ЗАДАЧ */}
       <div className="bg-white rounded-2xl border border-slate-200/90 shadow-xs overflow-x-auto">
         <table className="w-full text-left border-collapse text-xs">
           <thead>
@@ -793,7 +804,7 @@ export const TasksModule: React.FC<TasksModuleProps> = ({
                                 updateTask(
                                   tk,
                                   { status: e.target.value as TaskStatus },
-                                  `Изменил статус задачи «${tk.title}» на «${e.target.value}»`
+                                  `Изменил статус задачи «${tk.title}» на «${e.target.value || '—'}»`
                                 )
                               }
                               className={`px-2.5 py-1 rounded-full text-[11px] font-bold cursor-pointer focus:outline-none ${statusBadgeStyle(
@@ -801,8 +812,8 @@ export const TasksModule: React.FC<TasksModuleProps> = ({
                               )}`}
                             >
                               {TASK_STATUSES.map((st) => (
-                                <option key={st} value={st} className="bg-white text-slate-900">
-                                  {st}
+                                <option key={st || 'empty'} value={st} className="bg-white text-slate-900">
+                                  {st === '' ? '—' : st}
                                 </option>
                               ))}
                             </select>
@@ -823,8 +834,8 @@ export const TasksModule: React.FC<TasksModuleProps> = ({
                               )}`}
                             >
                               {REVIEW_STATUSES.map((rev) => (
-                                <option key={rev} value={rev} className="bg-white text-slate-900">
-                                  {rev}
+                                <option key={rev || 'empty'} value={rev} className="bg-white text-slate-900">
+                                  {rev === '' ? '—' : rev}
                                 </option>
                               ))}
                             </select>
@@ -843,8 +854,8 @@ export const TasksModule: React.FC<TasksModuleProps> = ({
                               )}`}
                             >
                               {DISTRIBUTION_STATUSES.map((d) => (
-                                <option key={d} value={d} className="bg-white text-slate-900">
-                                  {d}
+                                <option key={d || 'empty'} value={d} className="bg-white text-slate-900">
+                                  {d === '' ? '—' : d}
                                 </option>
                               ))}
                             </select>
@@ -861,7 +872,7 @@ export const TasksModule: React.FC<TasksModuleProps> = ({
                           onClick={() => handleCreateQuickTask(prio)}
                           className="text-[11px] text-slate-400 hover:text-indigo-600 font-medium flex items-center gap-1"
                         >
-                          <Plus size={12} /> Добавить задачу в P{prio}
+                          <Plus size={12} /> {t(lang, 'addTaskInGroup')} P{prio}
                         </button>
                       </td>
                     </tr>
@@ -921,6 +932,21 @@ export const TasksModule: React.FC<TasksModuleProps> = ({
             </div>
 
             <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={async () => {
+                  await updateTask(
+                    selectedTask,
+                    { updatedAt: new Date().toISOString() },
+                    `Сохранил задачу «${selectedTask.title}»`
+                  );
+                  setSelectedTaskId('');
+                }}
+                className="px-3.5 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold flex items-center gap-1.5 shadow-xs"
+              >
+                <Check size={14} /> {t(lang, 'createSaveBtn')}
+              </button>
+
               {currentUser.role === 'admin' && (
                 <button
                   type="button"
@@ -932,9 +958,10 @@ export const TasksModule: React.FC<TasksModuleProps> = ({
                   }}
                   className="px-3 py-1.5 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-700 font-semibold flex items-center gap-1"
                 >
-                  <Trash2 size={13} /> Удалить
+                  <Trash2 size={13} /> {t(lang, 'deleteBtn')}
                 </button>
               )}
+
               <button
                 type="button"
                 onClick={() => setSelectedTaskId('')}
@@ -946,14 +973,15 @@ export const TasksModule: React.FC<TasksModuleProps> = ({
           </div>
 
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-            {/* Левая половина: параметры, связанный чек-лист проекта, форматы и встречи */}
+            {/* Левая половина */}
             <div className="lg:col-span-6 space-y-4">
-              <div className="font-bold text-sm text-slate-800">Параметры задачи</div>
+              <div className="font-bold text-sm text-slate-800">{t(lang, 'taskParams')}</div>
 
+              {/* User + Priority */}
               <div className="grid grid-cols-2 gap-3">
                 <div>
                   <label className="block text-[11px] font-semibold text-slate-500 mb-1">
-                    Исполнитель (User)
+                    {t(lang, 'assigneeLabel')}
                   </label>
                   <select
                     value={selectedTask.assigneeUid}
@@ -982,7 +1010,7 @@ export const TasksModule: React.FC<TasksModuleProps> = ({
 
                 <div>
                   <label className="block text-[11px] font-semibold text-slate-500 mb-1">
-                    Приоритет (Priority)
+                    {t(lang, 'priorityLabel')}
                   </label>
                   <select
                     value={selectedTask.priority}
@@ -999,10 +1027,80 @@ export const TasksModule: React.FC<TasksModuleProps> = ({
                 </div>
               </div>
 
-              {/* Start date, Due date, Due Reason (как в AT, без Arc/Constr/HVAC) */}
+              {/* Status + Review + Distribution (как в AT) */}
+              <div className="grid grid-cols-3 gap-2.5">
+                <div>
+                  <label className="block text-[11px] font-semibold text-slate-500 mb-1">
+                    {t(lang, 'statusLabel')}
+                  </label>
+                  <select
+                    value={normalizeTaskStatus(selectedTask.status)}
+                    onChange={(e) =>
+                      updateTask(selectedTask, { status: e.target.value as TaskStatus })
+                    }
+                    className={`w-full px-2.5 py-1.5 rounded-xl font-bold text-xs cursor-pointer focus:outline-none ${statusBadgeStyle(
+                      selectedTask.status
+                    )}`}
+                  >
+                    {TASK_STATUSES.map((st) => (
+                      <option key={st || 'empty'} value={st} className="bg-white text-slate-900">
+                        {st === '' ? '—' : st}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-[11px] font-semibold text-slate-500 mb-1">
+                    {t(lang, 'reviewLabel')}
+                  </label>
+                  <select
+                    value={normalizeReviewStatus(selectedTask.review)}
+                    onChange={(e) =>
+                      updateTask(selectedTask, { review: e.target.value as ReviewStatus })
+                    }
+                    className={`w-full px-2.5 py-1.5 rounded-xl font-bold text-xs cursor-pointer focus:outline-none ${reviewBadgeStyle(
+                      selectedTask.review
+                    )}`}
+                  >
+                    {REVIEW_STATUSES.map((rev) => (
+                      <option key={rev || 'empty'} value={rev} className="bg-white text-slate-900">
+                        {rev === '' ? '—' : rev}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-[11px] font-semibold text-slate-500 mb-1">
+                    {t(lang, 'distributionLabel')}
+                  </label>
+                  <select
+                    value={normalizeDistributionStatus(selectedTask.distribution)}
+                    onChange={(e) =>
+                      updateTask(selectedTask, {
+                        distribution: e.target.value as DistributionStatus,
+                      })
+                    }
+                    className={`w-full px-2.5 py-1.5 rounded-xl font-bold text-xs cursor-pointer focus:outline-none ${distBadgeStyle(
+                      selectedTask.distribution
+                    )}`}
+                  >
+                    {DISTRIBUTION_STATUSES.map((d) => (
+                      <option key={d || 'empty'} value={d} className="bg-white text-slate-900">
+                        {d === '' ? '—' : d}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              {/* Start date, Due date, Due Reason */}
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 items-start">
                 <div>
-                  <label className="block text-[11px] text-slate-500 mb-1">Start date</label>
+                  <label className="block text-[11px] text-slate-500 mb-1">
+                    {t(lang, 'startDateLabel')}
+                  </label>
                   <input
                     type="text"
                     value={selectedTask.startDate}
@@ -1011,7 +1109,9 @@ export const TasksModule: React.FC<TasksModuleProps> = ({
                   />
                 </div>
                 <div>
-                  <label className="block text-[11px] text-slate-500 mb-1">Due date</label>
+                  <label className="block text-[11px] text-slate-500 mb-1">
+                    {t(lang, 'dueDateLabel')}
+                  </label>
                   <input
                     type="text"
                     value={selectedTask.dueDate}
@@ -1021,13 +1121,15 @@ export const TasksModule: React.FC<TasksModuleProps> = ({
                   />
                 </div>
                 <div className="relative">
-                  <label className="block text-[11px] text-slate-500 mb-1">Due Reason</label>
+                  <label className="block text-[11px] text-slate-500 mb-1">
+                    {t(lang, 'dueReasonLabel')}
+                  </label>
                   <div
                     onClick={() => setDueReasonPickerOpen((v) => !v)}
                     className="min-h-[34px] px-2 py-1 border border-slate-200 rounded-xl bg-white cursor-pointer flex flex-wrap items-center gap-1 hover:border-indigo-400"
                   >
                     {getTaskDueReasons(selectedTask).length === 0 ? (
-                      <span className="text-slate-400 text-[11px]">Выбрать причину...</span>
+                      <span className="text-slate-400 text-[11px]">{t(lang, 'selectReason')}</span>
                     ) : (
                       getTaskDueReasons(selectedTask).map((r) => (
                         <span
@@ -1083,7 +1185,7 @@ export const TasksModule: React.FC<TasksModuleProps> = ({
                           onClick={() => setDueReasonPickerOpen(false)}
                           className="text-[11px] font-bold text-indigo-600 hover:underline px-2"
                         >
-                          Готово
+                          OK
                         </button>
                       </div>
                     </div>
@@ -1095,7 +1197,7 @@ export const TasksModule: React.FC<TasksModuleProps> = ({
               <div className="space-y-2 pt-2 border-t border-slate-100">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <span className="font-bold text-slate-800">
-                    Подзадачи / Чек-лист задачи ({(selectedTask.subtasks || []).length})
+                    {t(lang, 'subtasksTitle')} ({(selectedTask.subtasks || []).length})
                   </span>
                   {selectedTaskProject && (
                     <button
@@ -1104,17 +1206,17 @@ export const TasksModule: React.FC<TasksModuleProps> = ({
                       className="px-2.5 py-1 rounded-lg bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 font-bold text-[11px] flex items-center gap-1"
                     >
                       <FolderKanban size={13} />
-                      Привязать из чек-листа проекта #{selectedTaskProject.number}
+                      {t(lang, 'linkFromProjectChecklist')} #{selectedTaskProject.number}
                     </button>
                   )}
                 </div>
 
                 {/* Выбор пунктов из чек-листа проекта */}
                 {checklistPickerOpen && selectedTaskProject && (
-                  <div className="p-3 rounded-xl border border-indigo-200 bg-indigo-50/50 space-y-2.5 max-h-60 overflow-y-auto">
+                  <div className="p-3 rounded-xl border border-indigo-200 bg-indigo-50/50 space-y-2.5 max-h-64 overflow-y-auto">
                     <div className="flex items-center justify-between">
                       <span className="font-bold text-indigo-900 text-[11px]">
-                        Пункты чек-листа проекта #{selectedTaskProject.number} (синхронизируются с вкладкой «Статус проекта»):
+                        Чек-лист проекта #{selectedTaskProject.number}:
                       </span>
                       <button
                         type="button"
@@ -1131,11 +1233,13 @@ export const TasksModule: React.FC<TasksModuleProps> = ({
                     ) : (
                       (selectedTaskProject.checklistSections || []).map((sec) => (
                         <div key={sec.id} className="space-y-1">
-                          <div className="font-extrabold text-[11px] text-slate-700">
+                          <div className="font-extrabold text-[11px] text-slate-700 uppercase">
                             {sec.title}
                           </div>
-                          <div className="space-y-1 pl-2">
+                          <div className="space-y-1 pl-1">
                             {sec.items.map((item) => {
+                              const rawItemTitle =
+                                item.title || (item as any).name || (item as any).text || 'Пункт';
                               const alreadyLinked = (selectedTask.subtasks || []).some(
                                 (s) =>
                                   s.projectSectionId === sec.id &&
@@ -1152,7 +1256,7 @@ export const TasksModule: React.FC<TasksModuleProps> = ({
                                       sec.id,
                                       sec.title,
                                       item.id,
-                                      item.title,
+                                      rawItemTitle,
                                       item.status === 'Выполнено'
                                     )
                                   }
@@ -1162,9 +1266,11 @@ export const TasksModule: React.FC<TasksModuleProps> = ({
                                       : 'bg-white border-slate-200 hover:border-indigo-400 text-slate-800'
                                   }`}
                                 >
-                                  <span className="truncate">{item.title}</span>
+                                  <span className="flex-1 text-slate-800">{rawItemTitle}</span>
                                   <span className="shrink-0 font-bold text-[10px]">
-                                    {alreadyLinked ? '✓ Привязано' : `+ Привязать (${item.status})`}
+                                    {alreadyLinked
+                                      ? '✓ Привязано'
+                                      : `+ Привязать${item.status ? ` (${item.status})` : ''}`}
                                   </span>
                                 </button>
                               );
@@ -1187,7 +1293,7 @@ export const TasksModule: React.FC<TasksModuleProps> = ({
                         handleAddSubtask(selectedTask);
                       }
                     }}
-                    placeholder="Добавить свой пункт подзадачи..."
+                    placeholder={t(lang, 'addSubtaskPlaceholder')}
                     className="flex-1 px-3 py-1.5 border border-slate-200 rounded-xl"
                   />
                   <button
@@ -1195,7 +1301,7 @@ export const TasksModule: React.FC<TasksModuleProps> = ({
                     onClick={() => handleAddSubtask(selectedTask)}
                     className="px-3 py-1.5 bg-indigo-600 text-white rounded-xl font-bold"
                   >
-                    + Пункт
+                    {t(lang, 'addPointBtn')}
                   </button>
                 </div>
 
@@ -1221,7 +1327,7 @@ export const TasksModule: React.FC<TasksModuleProps> = ({
                           </span>
                         )}
                         <span className={sub.done ? 'line-through text-slate-400' : 'text-slate-800'}>
-                          {sub.text}
+                          {sub.text || (sub as any).title || 'Подзадача'}
                         </span>
                         {sub.doneBy && (
                           <span className="text-[10px] text-slate-400 shrink-0">
@@ -1248,20 +1354,20 @@ export const TasksModule: React.FC<TasksModuleProps> = ({
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2 border-t border-slate-100">
                 <div>
                   <label className="block text-[11px] font-semibold text-slate-500 mb-1">
-                    Дополнительная информация (More information)
+                    {t(lang, 'moreInfoLabel')}
                   </label>
                   <textarea
                     rows={3}
                     value={selectedTask.moreInfo}
                     onChange={(e) => updateTask(selectedTask, { moreInfo: e.target.value })}
-                    placeholder="Примечания и детали выполнения..."
+                    placeholder={t(lang, 'moreInfoPlaceholder')}
                     className="w-full p-2.5 border border-slate-200 rounded-xl focus:outline-none focus:border-indigo-500"
                   />
                 </div>
 
                 <div>
                   <label className="block text-[11px] font-semibold text-slate-500 mb-1">
-                    Форматы выдачи (Format)
+                    {t(lang, 'formatLabel')}
                   </label>
                   <div className="flex flex-wrap gap-1.5">
                     {FORMAT_OPTIONS.map((fmt) => {
@@ -1291,7 +1397,7 @@ export const TasksModule: React.FC<TasksModuleProps> = ({
 
               <div className="space-y-1.5 pt-2 border-t border-slate-100">
                 <span className="font-bold text-slate-700 block">
-                  Связанные пункты встреч (при привязке статус встречи меняется на «в работе»):
+                  {t(lang, 'linkedMeetingsTitle')}
                 </span>
                 <div className="flex flex-wrap gap-1.5 max-h-32 overflow-y-auto">
                   {meetings
@@ -1322,7 +1428,7 @@ export const TasksModule: React.FC<TasksModuleProps> = ({
             <div className="lg:col-span-6 space-y-4 lg:border-l lg:border-slate-100 lg:pl-6">
               <div className="font-bold text-sm text-slate-800 flex items-center gap-1.5">
                 <Clock size={15} className="text-indigo-600" />
-                Ежедневный прогресс и отчёт о работе (для еженедельного отчёта)
+                {t(lang, 'dailyProgressTitle')}
               </div>
 
               <form
@@ -1332,7 +1438,7 @@ export const TasksModule: React.FC<TasksModuleProps> = ({
                 <div className="grid grid-cols-2 gap-2">
                   <div>
                     <label className="block text-[10px] font-semibold text-slate-500 mb-0.5">
-                      Дата работы
+                      {t(lang, 'workDateLabel')}
                     </label>
                     <input
                       type="text"
@@ -1343,7 +1449,7 @@ export const TasksModule: React.FC<TasksModuleProps> = ({
                   </div>
                   <div>
                     <label className="block text-[10px] font-semibold text-slate-500 mb-0.5">
-                      Затрачено времени
+                      {t(lang, 'timeSpentLabel')}
                     </label>
                     <input
                       type="text"
@@ -1360,14 +1466,16 @@ export const TasksModule: React.FC<TasksModuleProps> = ({
                   required
                   value={logNote}
                   onChange={(e) => setLogNote(e.target.value)}
-                  placeholder="Что именно сделано сегодня (попадёт в еженедельный отчёт)..."
+                  placeholder={t(lang, 'dailyNotePlaceholder')}
                   className="w-full p-2 bg-white border border-slate-200 rounded-xl focus:outline-none focus:border-indigo-500"
                 />
 
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <label className="cursor-pointer inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-white border border-slate-300 text-slate-700 hover:bg-slate-100 font-medium">
                     <ImageIcon size={13} />
-                    <span>+ Скриншот ({logScreenshots.length})</span>
+                    <span>
+                      {t(lang, 'screenshotBtn')} ({logScreenshots.length})
+                    </span>
                     <input
                       type="file"
                       accept="image/*"
@@ -1381,16 +1489,14 @@ export const TasksModule: React.FC<TasksModuleProps> = ({
                     type="submit"
                     className="bg-emerald-600 hover:bg-emerald-700 text-white px-3.5 py-1.5 rounded-xl font-bold flex items-center gap-1"
                   >
-                    <CheckCircle2 size={13} /> Записать прогресс
+                    <CheckCircle2 size={13} /> {t(lang, 'logProgressBtn')}
                   </button>
                 </div>
               </form>
 
               <div className="space-y-2 max-h-60 overflow-y-auto">
                 {(selectedTask.dailyLogs || []).length === 0 ? (
-                  <p className="text-slate-400 text-center py-4">
-                    Записей о ходе выполнения пока нет.
-                  </p>
+                  <p className="text-slate-400 text-center py-4">{t(lang, 'noLogsYet')}</p>
                 ) : (
                   (selectedTask.dailyLogs || []).map((lg) => (
                     <div
@@ -1425,10 +1531,10 @@ export const TasksModule: React.FC<TasksModuleProps> = ({
               <div className="pt-2 border-t border-slate-100 space-y-2">
                 <div className="flex items-center justify-between">
                   <span className="font-bold text-slate-800 flex items-center gap-1">
-                    <Paperclip size={13} /> Прикреплённые файлы и чертежи
+                    <Paperclip size={13} /> {t(lang, 'attachmentsTitle')}
                   </span>
                   <label className="cursor-pointer px-2.5 py-1 rounded-lg bg-indigo-50 text-indigo-700 hover:bg-indigo-100 font-bold">
-                    + Прикрепить файл
+                    {t(lang, 'attachFileBtn')}
                     <input
                       type="file"
                       onChange={(e) => handleAttachmentUpload(e, selectedTask)}
