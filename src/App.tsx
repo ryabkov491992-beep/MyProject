@@ -105,17 +105,17 @@ export interface MeetingRecord {
   time: string;
   projectId: string;
   projectNum: string;
-  title: string; // Краткое описание
+  title: string;
   participants: string;
-  decisions: string; // Что надо исправить
-  actionItems: string; // Комментарии
-  screenshots?: string[]; // Картинки (несколько)
+  decisions: string;
+  actionItems: string;
+  screenshots?: string[];
   status?: MeetingStatus;
-  resolved?: boolean; // совместимость со старыми записями
+  resolved?: boolean;
   resolvedByName?: string;
   createdByUid?: string;
   createdByName?: string;
-  createdDate?: string; // Дата добавления записи
+  createdDate?: string;
   createdAt: string;
 }
 
@@ -296,11 +296,14 @@ export function App() {
   const [pRespUid, setPRespUid] = useState('');
   const [pCoordUid, setPCoordUid] = useState('');
 
-  // Форма добавления замечания по проекту
+  // Табличная строка добавления замечания по проекту
   const [remAuthor, setRemAuthor] = useState('');
+  const [remAuthorEdited, setRemAuthorEdited] = useState(false);
   const [remDate, setRemDate] = useState(todayFormatted());
   const [remRevision, setRemRevision] = useState('');
   const [remConsultants, setRemConsultants] = useState<ProjectRemarkConsultant[]>(['arc']);
+  const [newRemPickerOpen, setNewRemPickerOpen] = useState(false);
+  const [editingRemPickerId, setEditingRemPickerId] = useState<string | null>(null);
   const [remDescription, setRemDescription] = useState('');
   const [remNote, setRemNote] = useState('');
   const [remScreenshots, setRemScreenshots] = useState<string[]>([]);
@@ -323,16 +326,22 @@ export function App() {
   const [colFilterComment, setColFilterComment] = useState('');
   const [colFilterAuthor, setColFilterAuthor] = useState('');
 
-  const actorLabel = useMemo(
-    () => (currentUser ? currentUser.fullName || currentUser.email : 'Инженер'),
-    [currentUser]
-  );
+  const actorLabel = useMemo(() => {
+    if (!currentUser) return '';
+    return (
+      currentUser.fullName?.trim() ||
+      currentUser.email?.trim() ||
+      auth.currentUser?.displayName ||
+      auth.currentUser?.email ||
+      'Пользователь'
+    );
+  }, [currentUser]);
 
   useEffect(() => {
-    if (actorLabel && !remAuthor) {
+    if (actorLabel && !remAuthorEdited) {
       setRemAuthor(actorLabel);
     }
-  }, [actorLabel]);
+  }, [actorLabel, remAuthorEdited]);
 
   const compressFilesList = async (files: FileList | File[] | null): Promise<string[]> => {
     if (!files || files.length === 0) return [];
@@ -496,7 +505,6 @@ export function App() {
     [projects, selectedProjectId]
   );
 
-  // Фильтрация по всем столбцам таблицы встреч
   const filteredMeetings = useMemo(() => {
     return meetings.filter((m) => {
       const st = normalizeMeetingStatus(m);
@@ -675,20 +683,20 @@ export function App() {
     }
   };
 
-  // Добавление и обновление замечаний по проекту
-  const handleAddProjectRemark = async (e: React.FormEvent) => {
-    e.preventDefault();
+  // Добавление и обновление замечаний по проекту (из табличной строки)
+  const handleAddProjectRemark = async () => {
     if (!activeProject || !remDescription.trim()) return;
+    const resolvedAuthor = (remAuthorEdited ? remAuthor : actorLabel).trim() || actorLabel;
     const newRem: ProjectRemark = {
       id: `rem_${Date.now()}`,
-      authorName: remAuthor.trim() || actorLabel,
+      authorName: resolvedAuthor,
       createdDate: remDate.trim() || todayFormatted(),
       fileRevision: remRevision.trim(),
       consultants: remConsultants.length > 0 ? remConsultants : ['INTERNAL'],
       description: remDescription.trim(),
       screenshots: remScreenshots,
       note: remNote.trim(),
-      status: 'Создан', // Автоматически при создании
+      status: 'Создан',
       sentDate: '',
       replyText: '',
       replyDate: '',
@@ -705,6 +713,10 @@ export function App() {
     setRemNote('');
     setRemScreenshots([]);
     setRemDate(todayFormatted());
+    setNewRemPickerOpen(false);
+    if (!remAuthorEdited) {
+      setRemAuthor(actorLabel);
+    }
   };
 
   const updateProjectRemark = async (
@@ -821,7 +833,7 @@ export function App() {
 
   return (
     <div dir={lang === 'he' ? 'rtl' : 'ltr'} className="min-h-screen bg-[#f4f6fa] text-slate-900 flex flex-col">
-      {/* СОВРЕМЕННАЯ ВЕРХНЯЯ ПАНЕЛЬ */}
+      {/* ВЕРХНЯЯ ПАНЕЛЬ */}
       <header className="bg-gradient-to-r from-slate-950 via-slate-900 to-indigo-950 text-white border-b border-white/10 sticky top-0 z-30 shadow-md">
         <div className="max-w-[1600px] mx-auto px-4 h-14 flex items-center justify-between gap-3">
           <div className="flex items-center gap-3">
@@ -2013,7 +2025,7 @@ export function App() {
                     </button>
                   </div>
 
-                  {/* Подвкладка 1: Вводные и табличный чек-лист (17 разделов + подпункты) */}
+                  {/* Подвкладка 1: Вводные и табличный чек-лист */}
                   {projectSubTab === 'checklist' && (
                     <div className="space-y-4">
                       <div>
@@ -2045,195 +2057,245 @@ export function App() {
                     </div>
                   )}
 
-                  {/* Подвкладка 2: ЗАМЕЧАНИЯ ПО ПРОЕКТУ */}
+                  {/* Подвкладка 2: ЗАМЕЧАНИЯ ПО ПРОЕКТУ (ТАБЛИЧНАЯ ФОРМА) */}
                   {projectSubTab === 'remarks' && (
-                    <div className="space-y-4">
-                      <form
-                        onSubmit={handleAddProjectRemark}
-                        onPaste={(e) =>
-                          handlePasteImages(e, (urls) =>
-                            setRemScreenshots((prev) => [...prev, ...urls])
-                          )
-                        }
-                        className="bg-slate-50 p-4 rounded-2xl border border-slate-200 space-y-3"
-                      >
-                        <div className="flex items-center justify-between">
-                          <span className="font-bold text-sm text-slate-800">
-                            Новое замечание по проекту #{activeProject.number}
-                          </span>
-                          <span className="text-[11px] text-slate-500">
-                            Статус при создании: <b className="text-sky-700">Создан</b> • Вставка фото: <b>Ctrl+V</b>
-                          </span>
-                        </div>
-
-                        <div className="grid grid-cols-1 sm:grid-cols-4 gap-2.5">
-                          <div>
-                            <label className="block text-[11px] font-semibold text-slate-500 mb-1">
-                              Кто добавил (можно вручную)
-                            </label>
-                            <input
-                              type="text"
-                              value={remAuthor}
-                              onChange={(e) => setRemAuthor(e.target.value)}
-                              className="w-full px-2.5 py-1.5 bg-white border border-slate-300 rounded-xl font-semibold"
-                            />
-                          </div>
-
-                          <div>
-                            <label className="block text-[11px] font-semibold text-slate-500 mb-1">
-                              Дата добавления (можно вручную)
-                            </label>
-                            <input
-                              type="text"
-                              value={remDate}
-                              onChange={(e) => setRemDate(e.target.value)}
-                              className="w-full px-2.5 py-1.5 bg-white border border-slate-300 rounded-xl font-mono"
-                            />
-                          </div>
-
-                          <div>
-                            <label className="block text-[11px] font-semibold text-slate-500 mb-1">
-                              Ревизия файла
-                            </label>
-                            <input
-                              type="text"
-                              value={remRevision}
-                              onChange={(e) => setRemRevision(e.target.value)}
-                              placeholder="Напр. Rev 03 / 04.12"
-                              className="w-full px-2.5 py-1.5 bg-white border border-slate-300 rounded-xl"
-                            />
-                          </div>
-
-                          <div>
-                            <label className="block text-[11px] font-semibold text-slate-500 mb-1">
-                              Примечание
-                            </label>
-                            <input
-                              type="text"
-                              value={remNote}
-                              onChange={(e) => setRemNote(e.target.value)}
-                              placeholder="Этаж, ось, отметка..."
-                              className="w-full px-2.5 py-1.5 bg-white border border-slate-300 rounded-xl"
-                            />
-                          </div>
-                        </div>
-
-                        <div>
-                          <label className="block text-[11px] font-semibold text-slate-500 mb-1">
-                            К кому замечание (можно выбрать несколько):
-                          </label>
-                          <div className="flex flex-wrap gap-1.5">
-                            {REMARK_CONSULTANTS.map((c) => {
-                              const active = remConsultants.includes(c);
-                              return (
-                                <button
-                                  key={c}
-                                  type="button"
-                                  onClick={() =>
-                                    setRemConsultants((prev) =>
-                                      prev.includes(c)
-                                        ? prev.filter((item) => item !== c)
-                                        : [...prev, c]
-                                    )
-                                  }
-                                  className={`px-2.5 py-1 rounded-lg text-[11px] font-bold border transition-colors ${
-                                    active
-                                      ? 'bg-indigo-600 text-white border-indigo-600'
-                                      : 'bg-white text-slate-700 border-slate-300 hover:border-indigo-400'
-                                  }`}
-                                >
-                                  {c}
-                                </button>
-                              );
-                            })}
-                          </div>
-                        </div>
-
-                        <div>
-                          <label className="block text-[11px] font-semibold text-slate-500 mb-1">
-                            Описание замечания
-                          </label>
-                          <textarea
-                            rows={2}
-                            required
-                            value={remDescription}
-                            onChange={(e) => setRemDescription(e.target.value)}
-                            placeholder="Суть замечания / вопроса к консультантам..."
-                            className="w-full p-2.5 bg-white border border-slate-300 rounded-xl"
-                          />
-                        </div>
-
-                        <div className="flex flex-wrap items-center justify-between gap-2">
-                          <div className="flex items-center gap-2 flex-wrap">
-                            <label className="cursor-pointer inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white hover:bg-indigo-50 text-indigo-700 font-semibold border border-slate-300">
-                              <ImageIcon size={14} />
-                              <span>+ Скриншоты ({remScreenshots.length}) или Ctrl+V</span>
-                              <input
-                                type="file"
-                                accept="image/*"
-                                multiple
-                                className="hidden"
-                                onChange={async (e) => {
-                                  const urls = await compressFilesList(e.target.files);
-                                  setRemScreenshots((prev) => [...prev, ...urls]);
-                                }}
-                              />
-                            </label>
-                            {remScreenshots.map((src, i) => (
-                              <div key={i} className="relative group">
-                                <img
-                                  src={src}
-                                  onClick={() => setPreviewImage(src)}
-                                  alt="rem"
-                                  className="w-14 h-10 object-cover rounded-lg border border-slate-300 cursor-zoom-in"
-                                />
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    setRemScreenshots((prev) => prev.filter((_, idx) => idx !== i))
-                                  }
-                                  className="absolute -top-1.5 -right-1.5 bg-rose-600 text-white rounded-full p-0.5"
-                                >
-                                  <X size={9} />
-                                </button>
-                              </div>
-                            ))}
-                          </div>
-
-                          <button
-                            type="submit"
-                            className="bg-rose-600 hover:bg-rose-700 text-white px-4 py-2 rounded-xl font-bold"
-                          >
-                            + Добавить замечание
-                          </button>
-                        </div>
-                      </form>
+                    <div className="space-y-2">
+                      <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500 px-1">
+                        <span>
+                          Новая строка добавляется прямо в первой строке таблицы (нажмите <b>+ Добавить</b> или <b>Enter</b>). Вставка скриншотов в любую строку — <b>Ctrl+V</b>.
+                        </span>
+                      </div>
 
                       <div className="overflow-x-auto border border-slate-200 rounded-2xl">
                         <table className="w-full text-left border-collapse text-xs">
                           <thead>
                             <tr className="bg-slate-900 text-white text-[10px] uppercase">
-                              <th className="p-2 border-r border-slate-700 text-center w-10">№</th>
-                              <th className="p-2 border-r border-slate-700 min-w-[120px]">Кто добавил</th>
-                              <th className="p-2 border-r border-slate-700 w-24">Дата</th>
-                              <th className="p-2 border-r border-slate-700 w-24">Ревизия</th>
-                              <th className="p-2 border-r border-slate-700 min-w-[160px]">К кому</th>
-                              <th className="p-2 border-r border-slate-700 min-w-[200px]">Описание замечания</th>
-                              <th className="p-2 border-r border-slate-700 min-w-[150px]">Скриншот</th>
-                              <th className="p-2 border-r border-slate-700 min-w-[130px]">Примечание</th>
-                              <th className="p-2 border-r border-slate-700 w-36">Статус</th>
-                              <th className="p-2 border-r border-slate-700 w-24">Дата отправки</th>
-                              <th className="p-2 border-r border-slate-700 min-w-[180px]">Ответ</th>
-                              <th className="p-2 border-r border-slate-700 w-24">Дата ответа</th>
-                              <th className="p-2 border-r border-slate-700 min-w-[150px]">Скриншот ответа</th>
-                              <th className="p-2 text-center w-8">×</th>
+                              <th className="p-2.5 border-r border-slate-700 text-center w-12">№</th>
+                              <th className="p-2.5 border-r border-slate-700 min-w-[145px]">Кто добавил</th>
+                              <th className="p-2.5 border-r border-slate-700 w-28">Дата</th>
+                              <th className="p-2.5 border-r border-slate-700 w-28">Ревизия</th>
+                              <th className="p-2.5 border-r border-slate-700 min-w-[155px]">К кому</th>
+                              <th className="p-2.5 border-r border-slate-700 min-w-[230px]">Описание замечания</th>
+                              <th className="p-2.5 border-r border-slate-700 min-w-[140px]">Скриншот</th>
+                              <th className="p-2.5 border-r border-slate-700 min-w-[140px]">Примечание</th>
+                              <th className="p-2.5 border-r border-slate-700 w-36">Статус</th>
+                              <th className="p-2.5 border-r border-slate-700 w-28">Дата отправки</th>
+                              <th className="p-2.5 border-r border-slate-700 min-w-[180px]">Ответ</th>
+                              <th className="p-2.5 border-r border-slate-700 w-28">Дата ответа</th>
+                              <th className="p-2.5 border-r border-slate-700 min-w-[140px]">Скриншот ответа</th>
+                              <th className="p-2.5 text-center w-10">×</th>
                             </tr>
                           </thead>
                           <tbody className="divide-y divide-slate-200">
+                            {/* ПЕРВАЯ СТРОКА: ТАБЛИЧНАЯ ФОРМА ДОБАВЛЕНИЯ НОВОГО ЗАМЕЧАНИЯ */}
+                            <tr
+                              onPaste={(e) =>
+                                handlePasteImages(e, (urls) =>
+                                  setRemScreenshots((prev) => [...prev, ...urls])
+                                )
+                              }
+                              className="bg-indigo-50/75 align-top border-b-2 border-indigo-200"
+                            >
+                              <td className="p-2 border-r border-indigo-100 text-center font-extrabold text-indigo-700">
+                                +
+                              </td>
+
+                              {/* Кто добавил (автоматически подставляется имя пользователя, можно править) */}
+                              <td className="p-1.5 border-r border-indigo-100">
+                                <input
+                                  type="text"
+                                  value={remAuthorEdited ? remAuthor : actorLabel}
+                                  onChange={(e) => {
+                                    setRemAuthorEdited(true);
+                                    setRemAuthor(e.target.value);
+                                  }}
+                                  className="w-full px-2 py-1 bg-white border border-indigo-200 rounded-lg font-semibold text-slate-800"
+                                />
+                              </td>
+
+                              {/* Дата */}
+                              <td className="p-1.5 border-r border-indigo-100">
+                                <input
+                                  type="text"
+                                  value={remDate}
+                                  onChange={(e) => setRemDate(e.target.value)}
+                                  className="w-full px-2 py-1 bg-white border border-indigo-200 rounded-lg font-mono text-slate-800"
+                                />
+                              </td>
+
+                              {/* Ревизия */}
+                              <td className="p-1.5 border-r border-indigo-100">
+                                <input
+                                  type="text"
+                                  value={remRevision}
+                                  onChange={(e) => setRemRevision(e.target.value)}
+                                  placeholder="Rev 01..."
+                                  className="w-full px-2 py-1 bg-white border border-indigo-200 rounded-lg"
+                                />
+                              </td>
+
+                              {/* К кому (показываются только выбранные + кнопка выбора) */}
+                              <td className="p-1.5 border-r border-indigo-100 relative">
+                                <div className="flex flex-wrap items-center gap-1">
+                                  {remConsultants.map((c) => (
+                                    <span
+                                      key={c}
+                                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-indigo-600 text-white text-[10px] font-bold"
+                                    >
+                                      {c}
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          setRemConsultants((prev) =>
+                                            prev.filter((item) => item !== c)
+                                          )
+                                        }
+                                        className="hover:text-rose-200"
+                                      >
+                                        ×
+                                      </button>
+                                    </span>
+                                  ))}
+                                  <button
+                                    type="button"
+                                    onClick={() => setNewRemPickerOpen((v) => !v)}
+                                    title="Выбрать консультанта"
+                                    className="px-1.5 py-0.5 rounded-md bg-white border border-indigo-300 text-indigo-700 font-bold text-[10px] hover:bg-indigo-100"
+                                  >
+                                    +
+                                  </button>
+                                </div>
+
+                                {newRemPickerOpen && (
+                                  <div className="mt-1.5 p-1.5 bg-white border border-slate-300 rounded-xl shadow-lg flex flex-wrap gap-1 z-20 relative">
+                                    {REMARK_CONSULTANTS.map((c) => {
+                                      const active = remConsultants.includes(c);
+                                      return (
+                                        <button
+                                          key={c}
+                                          type="button"
+                                          onClick={() =>
+                                            setRemConsultants((prev) =>
+                                              prev.includes(c)
+                                                ? prev.filter((item) => item !== c)
+                                                : [...prev, c]
+                                            )
+                                          }
+                                          className={`px-2 py-0.5 rounded text-[10px] font-bold border ${
+                                            active
+                                              ? 'bg-indigo-600 text-white border-indigo-600'
+                                              : 'bg-slate-50 text-slate-700 border-slate-200 hover:border-indigo-400'
+                                          }`}
+                                        >
+                                          {c}
+                                        </button>
+                                      );
+                                    })}
+                                    <button
+                                      type="button"
+                                      onClick={() => setNewRemPickerOpen(false)}
+                                      className="ml-auto px-1.5 py-0.5 text-[10px] text-slate-500 hover:text-slate-800"
+                                    >
+                                      OK
+                                    </button>
+                                  </div>
+                                )}
+                              </td>
+
+                              {/* Описание замечания */}
+                              <td className="p-1.5 border-r border-indigo-100">
+                                <textarea
+                                  rows={2}
+                                  value={remDescription}
+                                  onChange={(e) => setRemDescription(e.target.value)}
+                                  onKeyDown={(e) => {
+                                    if (e.key === 'Enter' && !e.shiftKey) {
+                                      e.preventDefault();
+                                      handleAddProjectRemark();
+                                    }
+                                  }}
+                                  placeholder="Введите замечание..."
+                                  className="w-full p-1.5 bg-white border border-indigo-200 rounded-lg"
+                                />
+                              </td>
+
+                              {/* Скриншот */}
+                              <td className="p-1.5 border-r border-indigo-100">
+                                <div className="flex flex-wrap items-center gap-1">
+                                  {remScreenshots.map((src, i) => (
+                                    <div key={i} className="relative group">
+                                      <img
+                                        src={src}
+                                        onClick={() => setPreviewImage(src)}
+                                        alt="rem"
+                                        className="w-11 h-9 object-cover rounded border border-slate-300 cursor-zoom-in"
+                                      />
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          setRemScreenshots((prev) =>
+                                            prev.filter((_, idx) => idx !== i)
+                                          )
+                                        }
+                                        className="absolute -top-1 -right-1 bg-rose-600 text-white rounded-full p-0.5"
+                                      >
+                                        <X size={8} />
+                                      </button>
+                                    </div>
+                                  ))}
+                                  <label
+                                    title="Прикрепить или Ctrl+V"
+                                    className="cursor-pointer w-7 h-7 rounded-lg bg-white border border-dashed border-indigo-300 flex items-center justify-center text-indigo-600 hover:bg-indigo-100"
+                                  >
+                                    <Plus size={13} />
+                                    <input
+                                      type="file"
+                                      accept="image/*"
+                                      multiple
+                                      className="hidden"
+                                      onChange={async (e) => {
+                                        const urls = await compressFilesList(e.target.files);
+                                        setRemScreenshots((prev) => [...prev, ...urls]);
+                                      }}
+                                    />
+                                  </label>
+                                </div>
+                              </td>
+
+                              {/* Примечание */}
+                              <td className="p-1.5 border-r border-indigo-100">
+                                <textarea
+                                  rows={2}
+                                  value={remNote}
+                                  onChange={(e) => setRemNote(e.target.value)}
+                                  placeholder="Этаж, ось..."
+                                  className="w-full p-1.5 bg-white border border-indigo-200 rounded-lg"
+                                />
+                              </td>
+
+                              {/* Статус + кнопка Добавить */}
+                              <td colSpan={6} className="p-1.5 align-middle">
+                                <div className="flex items-center gap-2">
+                                  <span className="px-2 py-1 rounded-lg bg-sky-100 text-sky-800 border border-sky-200 font-bold text-[11px]">
+                                    Создан
+                                  </span>
+                                  <button
+                                    type="button"
+                                    onClick={handleAddProjectRemark}
+                                    disabled={!remDescription.trim()}
+                                    className="bg-rose-600 hover:bg-rose-700 disabled:opacity-40 text-white px-3.5 py-1.5 rounded-xl font-bold whitespace-nowrap shadow-2xs"
+                                  >
+                                    + Добавить замечание
+                                  </button>
+                                </div>
+                              </td>
+                            </tr>
+
+                            {/* СПИСОК ЗАМЕЧАНИЙ ПО ПРОЕКТУ */}
                             {(activeProject.remarks || []).length === 0 ? (
                               <tr>
                                 <td colSpan={14} className="p-8 text-center text-slate-400">
-                                  Замечаний по этому проекту пока нет.
+                                  Замечаний по этому проекту пока нет. Заполните первую строку выше.
                                 </td>
                               </tr>
                             ) : (
@@ -2243,6 +2305,7 @@ export function App() {
                                     {idx + 1}
                                   </td>
 
+                                  {/* Кто добавил (с возможностью корректировки) */}
                                   <td className="p-2 border-r border-slate-100">
                                     <input
                                       type="text"
@@ -2250,10 +2313,11 @@ export function App() {
                                       onChange={(e) =>
                                         updateProjectRemark(rem.id, { authorName: e.target.value })
                                       }
-                                      className="w-full px-1.5 py-1 bg-transparent border border-transparent hover:border-slate-300 focus:bg-white rounded font-semibold"
+                                      className="w-full px-1.5 py-1 bg-transparent border border-transparent hover:border-slate-300 focus:bg-white rounded font-semibold text-slate-800"
                                     />
                                   </td>
 
+                                  {/* Дата */}
                                   <td className="p-2 border-r border-slate-100">
                                     <input
                                       type="text"
@@ -2261,10 +2325,11 @@ export function App() {
                                       onChange={(e) =>
                                         updateProjectRemark(rem.id, { createdDate: e.target.value })
                                       }
-                                      className="w-full px-1.5 py-1 bg-transparent border border-transparent hover:border-slate-300 focus:bg-white rounded font-mono"
+                                      className="w-full px-1.5 py-1 bg-transparent border border-transparent hover:border-slate-300 focus:bg-white rounded font-mono text-slate-700"
                                     />
                                   </td>
 
+                                  {/* Ревизия */}
                                   <td className="p-2 border-r border-slate-100">
                                     <input
                                       type="text"
@@ -2277,33 +2342,83 @@ export function App() {
                                     />
                                   </td>
 
+                                  {/* К кому — видны ТОЛЬКО выбранные консультанты */}
                                   <td className="p-2 border-r border-slate-100">
-                                    <div className="flex flex-wrap gap-1">
-                                      {REMARK_CONSULTANTS.map((c) => {
-                                        const selected = (rem.consultants || []).includes(c);
-                                        return (
+                                    <div className="flex flex-wrap items-center gap-1">
+                                      {(rem.consultants || []).map((c) => (
+                                        <span
+                                          key={c}
+                                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-indigo-600 text-white text-[10px] font-bold"
+                                        >
+                                          {c}
                                           <button
-                                            key={c}
                                             type="button"
-                                            onClick={() => {
-                                              const next = selected
-                                                ? rem.consultants.filter((item) => item !== c)
-                                                : [...(rem.consultants || []), c];
-                                              updateProjectRemark(rem.id, { consultants: next });
-                                            }}
-                                            className={`px-1.5 py-0.5 rounded text-[10px] font-bold border ${
-                                              selected
-                                                ? 'bg-indigo-600 text-white border-indigo-600'
-                                                : 'bg-slate-100 text-slate-400 border-transparent hover:border-slate-300'
-                                            }`}
+                                            onClick={() =>
+                                              updateProjectRemark(rem.id, {
+                                                consultants: (rem.consultants || []).filter(
+                                                  (item) => item !== c
+                                                ),
+                                              })
+                                            }
+                                            title="Убрать"
+                                            className="hover:text-rose-200"
                                           >
-                                            {c}
+                                            ×
                                           </button>
-                                        );
-                                      })}
+                                        </span>
+                                      ))}
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          setEditingRemPickerId((prev) =>
+                                            prev === rem.id ? null : rem.id
+                                          )
+                                        }
+                                        title="Добавить / изменить адресата"
+                                        className="px-1.5 py-0.5 rounded-md bg-slate-100 hover:bg-indigo-100 text-slate-600 hover:text-indigo-700 font-bold text-[10px]"
+                                      >
+                                        +
+                                      </button>
                                     </div>
+
+                                    {editingRemPickerId === rem.id && (
+                                      <div className="mt-1.5 p-1.5 bg-white border border-slate-300 rounded-xl shadow-lg flex flex-wrap gap-1">
+                                        {REMARK_CONSULTANTS.map((c) => {
+                                          const selected = (rem.consultants || []).includes(c);
+                                          return (
+                                            <button
+                                              key={c}
+                                              type="button"
+                                              onClick={() => {
+                                                const next = selected
+                                                  ? (rem.consultants || []).filter(
+                                                      (item) => item !== c
+                                                    )
+                                                  : [...(rem.consultants || []), c];
+                                                updateProjectRemark(rem.id, { consultants: next });
+                                              }}
+                                              className={`px-1.5 py-0.5 rounded text-[10px] font-bold border ${
+                                                selected
+                                                  ? 'bg-indigo-600 text-white border-indigo-600'
+                                                  : 'bg-slate-50 text-slate-700 border-slate-200 hover:border-indigo-400'
+                                              }`}
+                                            >
+                                              {c}
+                                            </button>
+                                          );
+                                        })}
+                                        <button
+                                          type="button"
+                                          onClick={() => setEditingRemPickerId(null)}
+                                          className="ml-auto px-1.5 py-0.5 text-[10px] text-slate-500 hover:text-slate-800"
+                                        >
+                                          OK
+                                        </button>
+                                      </div>
+                                    )}
                                   </td>
 
+                                  {/* Описание замечания */}
                                   <td className="p-2 border-r border-slate-100">
                                     <textarea
                                       rows={2}
@@ -2315,6 +2430,7 @@ export function App() {
                                     />
                                   </td>
 
+                                  {/* Скриншот */}
                                   <td
                                     onPaste={(e) =>
                                       handlePasteImages(e, (urls) =>
@@ -2370,6 +2486,7 @@ export function App() {
                                     </div>
                                   </td>
 
+                                  {/* Примечание */}
                                   <td className="p-2 border-r border-slate-100">
                                     <textarea
                                       rows={2}
@@ -2381,6 +2498,7 @@ export function App() {
                                     />
                                   </td>
 
+                                  {/* Статус */}
                                   <td className="p-2 border-r border-slate-100">
                                     <select
                                       value={rem.status}
@@ -2394,18 +2512,23 @@ export function App() {
                                               : rem.sentDate,
                                         });
                                       }}
-                                      className={`w-full px-1.5 py-1 rounded-lg border font-bold text-[11px] ${remarkStatusBadgeClass(
+                                      className={`w-full px-2 py-1 rounded-lg border font-bold text-[11px] ${remarkStatusBadgeClass(
                                         rem.status
                                       )}`}
                                     >
                                       {REMARK_STATUSES.map((st) => (
-                                        <option key={st} value={st} className="bg-white text-slate-900">
+                                        <option
+                                          key={st}
+                                          value={st}
+                                          className="bg-white text-slate-900"
+                                        >
                                           {st}
                                         </option>
                                       ))}
                                     </select>
                                   </td>
 
+                                  {/* Дата отправки */}
                                   <td className="p-2 border-r border-slate-100">
                                     <input
                                       type="text"
@@ -2418,6 +2541,7 @@ export function App() {
                                     />
                                   </td>
 
+                                  {/* Ответ */}
                                   <td className="p-2 border-r border-slate-100">
                                     <textarea
                                       rows={2}
@@ -2430,6 +2554,7 @@ export function App() {
                                     />
                                   </td>
 
+                                  {/* Дата ответа */}
                                   <td className="p-2 border-r border-slate-100">
                                     <input
                                       type="text"
@@ -2442,11 +2567,15 @@ export function App() {
                                     />
                                   </td>
 
+                                  {/* Скриншот ответа */}
                                   <td
                                     onPaste={(e) =>
                                       handlePasteImages(e, (urls) =>
                                         updateProjectRemark(rem.id, {
-                                          replyScreenshots: [...(rem.replyScreenshots || []), ...urls],
+                                          replyScreenshots: [
+                                            ...(rem.replyScreenshots || []),
+                                            ...urls,
+                                          ],
                                         })
                                       )
                                     }
