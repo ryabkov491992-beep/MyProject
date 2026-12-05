@@ -580,7 +580,13 @@ export function App() {
 
   const teamWorkload = useMemo(() => {
     return approvedUsers.map((u) => {
-      const userTasks = tasks.filter((tk) => tk.assigneeUid === u.uid && tk.status !== 'выполнено');
+      const userTasks = tasks.filter(
+        (tk) =>
+          tk.assigneeUid === u.uid &&
+          tk.status !== 'Done' &&
+          tk.status !== 'Done (C)' &&
+          tk.status !== 'выполнено'
+      );
       const urgentCount = userTasks.filter((tk) => tk.priority <= 1).length;
       const loggedHours = tasks.reduce((sum, tk) => {
         const logs = (tk.dailyLogs || []).filter((dl) => dl.authorUid === u.uid);
@@ -989,8 +995,8 @@ export function App() {
             {[
               { id: 'overview', label: t(lang, 'tabOverview'), icon: CalendarIcon },
               { id: 'meetings', label: t(lang, 'tabMeetings'), icon: Users },
-              { id: 'projects', label: t(lang, 'tabProjects'), icon: FolderKanban },
               { id: 'tasks', label: t(lang, 'tabTasks'), icon: CheckSquare },
+              { id: 'projects', label: t(lang, 'tabProjects'), icon: FolderKanban },
               { id: 'reports', label: t(lang, 'tabReports'), icon: FileBarChart2 },
               { id: 'admin', label: t(lang, 'tabTeamAdmin'), icon: ShieldCheck, badge: pendingUsersCount },
             ].map((tab) => {
@@ -1128,7 +1134,7 @@ export function App() {
               <div className="bg-white p-4 rounded-2xl border border-slate-200/80 shadow-xs">
                 <div className="text-xs font-medium text-slate-500">Задач в работе</div>
                 <div className="text-2xl font-extrabold text-indigo-600 mt-1">
-                  {tasks.filter((tk) => tk.status === 'в работе').length}
+                  {tasks.filter((tk) => tk.status === 'Working' || tk.status === 'в работе').length}
                 </div>
               </div>
               <div className="bg-white p-4 rounded-2xl border border-slate-200/80 shadow-xs">
@@ -1204,7 +1210,12 @@ export function App() {
                 <h3 className="font-bold text-sm text-slate-800">Задачи в работе (по приоритету)</h3>
                 <div className="divide-y divide-slate-100 text-xs">
                   {tasks
-                    .filter((tk) => tk.status !== 'выполнено')
+                    .filter(
+                      (tk) =>
+                        tk.status !== 'Done' &&
+                        tk.status !== 'Done (C)' &&
+                        tk.status !== 'выполнено'
+                    )
                     .slice(0, 8)
                     .map((tk) => (
                       <div
@@ -1769,7 +1780,22 @@ export function App() {
           </div>
         )}
 
-        {/* 3. СТАТУС ПРОЕКТА */}
+        {/* 3. ЗАДАЧИ КОМАНДЫ */}
+        {activeTab === 'tasks' && (
+          <TasksModule
+            lang={lang}
+            currentUser={currentUser}
+            users={users}
+            projects={projects}
+            meetings={meetings}
+            tasks={tasks}
+            selectedTaskId={selectedTaskId}
+            setSelectedTaskId={setSelectedTaskId}
+            onPreviewImage={(src) => setPreviewImage(src)}
+          />
+        )}
+
+        {/* 4. СТАТУС ПРОЕКТА */}
         {activeTab === 'projects' && (
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
             <datalist id="revit-versions-list">
@@ -2827,6 +2853,8 @@ export function App() {
                               </div>
                               <span
                                 className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                                  tk.status === 'Done' ||
+                                  tk.status === 'Done (C)' ||
                                   tk.status === 'выполнено'
                                     ? 'bg-emerald-100 text-emerald-800'
                                     : 'bg-amber-100 text-amber-800'
@@ -3002,21 +3030,6 @@ export function App() {
               )}
             </div>
           </div>
-        )}
-
-        {/* 4. ЗАДАЧИ КОМАНДЫ */}
-        {activeTab === 'tasks' && (
-          <TasksModule
-            lang={lang}
-            currentUser={currentUser}
-            users={users}
-            projects={projects}
-            meetings={meetings}
-            tasks={tasks}
-            selectedTaskId={selectedTaskId}
-            setSelectedTaskId={setSelectedTaskId}
-            onPreviewImage={(src) => setPreviewImage(src)}
-          />
         )}
 
         {/* 5. ЕЖЕНЕДЕЛЬНЫЕ ОТЧЁТЫ */}
