@@ -17,7 +17,6 @@ import {
   X,
   UserCheck,
   Activity,
-  ListChecks,
   MessageSquareWarning,
   Filter,
 } from 'lucide-react';
@@ -54,12 +53,17 @@ import {
   ProjectRemark,
   ProjectRemarkConsultant,
   ProjectRemarkStatus,
+  ProjectChecklistSection,
 } from './types';
 import { t } from './i18n';
 import { AuthScreen } from './components/AuthScreen';
 import { AdminPanel } from './components/AdminPanel';
 import { WeeklyReports } from './components/WeeklyReports';
 import { TasksModule } from './components/TasksModule';
+import {
+  ProjectChecklistTable,
+  createDefaultProjectSections,
+} from './components/ProjectChecklistTable';
 
 export interface ChecklistItem {
   id: string;
@@ -87,6 +91,7 @@ export interface ProjectRecord {
   nextDeadline: string;
   generalNotes: string;
   checklist: ChecklistItem[];
+  checklistSections?: ProjectChecklistSection[];
   remarks?: ProjectRemark[];
   createdByUid?: string;
   createdByName?: string;
@@ -144,26 +149,6 @@ const REMARK_STATUSES: ProjectRemarkStatus[] = [
   'Частичный ответ',
   'Не актуальное',
 ];
-
-const DEFAULT_PROJECT_CHECKLIST_ITEMS: string[] = [
-  '1. Получение и проверка исходных данных (архитектура, конструкции, геодезия / генплан)',
-  '2. Настройка модели / файла, привязка осей, уровней и актуальных подшивок (Links)',
-  '3. Определение точек подключения водопровода, канализации и дренажа (наружные сети)',
-  '4. Трассировка магистралей и стояков (водоснабжение, канализация, ливнёвка, дренаж)',
-  '5. Проектирование системы пожаротушения (спринклеры, пожарные краны, насосная / ВПВ)',
-  '6. Гидравлические расчёты, подбор оборудования, резервуаров и приямков',
-  '7. Координация со смежными разделами (проверка коллизий, отверстия, ниши, отметки)',
-  '8. Оформление планов этажей, аксонометрических схем, узлов и разрезов',
-  '9. Внутренняя проверка проекта (самопроверка + проверка координатором)',
-  '10. Выпуск и отправка комплекта документации (PDF / DWG / DWF / BIM 360)',
-];
-
-const createDefaultChecklist = (): ChecklistItem[] =>
-  DEFAULT_PROJECT_CHECKLIST_ITEMS.map((text, idx) => ({
-    id: `chk_def_${Date.now()}_${idx}`,
-    text,
-    done: false,
-  }));
 
 const todayFormatted = () => {
   const d = new Date();
@@ -310,7 +295,6 @@ export function App() {
   const [pRevitVer, setPRevitVer] = useState('2024');
   const [pRespUid, setPRespUid] = useState('');
   const [pCoordUid, setPCoordUid] = useState('');
-  const [newCheckItem, setNewCheckItem] = useState('');
 
   // Форма добавления замечания по проекту
   const [remAuthor, setRemAuthor] = useState('');
@@ -600,15 +584,8 @@ export function App() {
         status: lp.status === 'hold' || lp.status === 'done' ? lp.status : 'active',
         nextDeadline: String(lp.nextDeadline || ''),
         generalNotes: String(lp.generalNotes || lp.notes || ''),
-        checklist:
-          Array.isArray(lp.checklist) && lp.checklist.length > 0
-            ? lp.checklist.map((c: any, idx: number) => ({
-                id: String(c.id || idx),
-                text: typeof c === 'string' ? c : String(c.text || ''),
-                done: Boolean(c.done || c.completed),
-                note: c.note || '',
-              }))
-            : createDefaultChecklist(),
+        checklist: [],
+        checklistSections: createDefaultProjectSections(actorLabel),
         remarks: [],
         createdByUid: currentUser.uid,
         createdByName: actorLabel,
@@ -649,7 +626,8 @@ export function App() {
       status: 'active',
       nextDeadline: '',
       generalNotes: '',
-      checklist: createDefaultChecklist(),
+      checklist: [],
+      checklistSections: createDefaultProjectSections(actorLabel),
       remarks: [],
       createdByUid: currentUser.uid,
       createdByName: actorLabel,
@@ -663,7 +641,7 @@ export function App() {
       actorName: actorLabel,
       actorPc: currentUser.pcNumber,
       projectNum: newProj.number,
-      action: `Создал проект #${newProj.number} (${newProj.name}) со стандартным чек-листом`,
+      action: `Создал проект #${newProj.number} (${newProj.name}) со стандартным чек-листом SUP`,
     });
 
     setSelectedProjectId(id);
@@ -836,6 +814,10 @@ export function App() {
 
   const hasLegacyData =
     legacyData.projects.length > 0 || legacyData.meetings.length > 0 || legacyData.tasks.length > 0;
+
+  const activeSectionsCount = activeProject
+    ? (activeProject.checklistSections || []).reduce((acc, s) => acc + s.items.length, 0)
+    : 0;
 
   return (
     <div dir={lang === 'he' ? 'rtl' : 'ltr'} className="min-h-screen bg-[#f4f6fa] text-slate-900 flex flex-col">
@@ -1140,10 +1122,9 @@ export function App() {
           </div>
         )}
 
-        {/* 2. ВСТРЕЧИ (РЕДАКТИРОВАНИЕ ВСЕХ ПОЛЕЙ, СТАТУСЫ, МУЛЬТИСКРИНШОТЫ, ФИЛЬТРЫ ПО ВСЕМ СТОЛБЦАМ) */}
+        {/* 2. ВСТРЕЧИ */}
         {activeTab === 'meetings' && (
           <div className="space-y-4 text-xs">
-            {/* Форма добавления встречи */}
             <form
               onSubmit={(e) => handleCreateMeeting(e)}
               onPaste={(e) =>
@@ -1295,7 +1276,7 @@ export function App() {
               </div>
             </form>
 
-            {/* Таблица встреч с фильтрами прямо в шапке каждого столбца */}
+            {/* Таблица встреч */}
             <div className="bg-white rounded-2xl border border-slate-200/90 shadow-xs overflow-x-auto">
               <div className="px-4 py-2.5 bg-slate-50 border-b border-slate-200 flex items-center justify-between">
                 <span className="font-bold text-slate-700 flex items-center gap-1.5">
@@ -1342,7 +1323,6 @@ export function App() {
                     <th className="p-2.5 border-r border-slate-700 min-w-[140px]">Добавил / Дата</th>
                     <th className="p-2.5 text-center w-10">×</th>
                   </tr>
-                  {/* Строка фильтров по всем столбцам */}
                   <tr className="bg-slate-100 border-b border-slate-300 text-[11px]">
                     <th className="p-1.5 border-r border-slate-200">
                       <input
@@ -1454,7 +1434,6 @@ export function App() {
                               : ''
                           }`}
                         >
-                          {/* Редактируемый № проекта */}
                           <td className="p-2 border-r border-slate-100">
                             <select
                               value={m.projectId || ''}
@@ -1476,7 +1455,6 @@ export function App() {
                             </select>
                           </td>
 
-                          {/* Редактируемая дата */}
                           <td className="p-2 border-r border-slate-100">
                             <input
                               type="text"
@@ -1486,7 +1464,6 @@ export function App() {
                             />
                           </td>
 
-                          {/* Редактируемое краткое описание */}
                           <td className="p-2 border-r border-slate-100">
                             <input
                               type="text"
@@ -1496,7 +1473,6 @@ export function App() {
                             />
                           </td>
 
-                          {/* Редактируемое "Что надо исправить" */}
                           <td className="p-2 border-r border-slate-100">
                             <textarea
                               rows={2}
@@ -1506,7 +1482,6 @@ export function App() {
                             />
                           </td>
 
-                          {/* Несколько скриншотов в одной строке */}
                           <td className="p-2 border-r border-slate-100">
                             <div className="flex flex-wrap items-center gap-1.5">
                               {(m.screenshots || []).map((img, i) => (
@@ -1551,7 +1526,6 @@ export function App() {
                             </div>
                           </td>
 
-                          {/* Статус записи встречи */}
                           <td className="p-2 border-r border-slate-100">
                             <select
                               value={currentSt}
@@ -1579,7 +1553,6 @@ export function App() {
                             </select>
                           </td>
 
-                          {/* Комментарии */}
                           <td className="p-2 border-r border-slate-100">
                             <textarea
                               rows={2}
@@ -1590,7 +1563,6 @@ export function App() {
                             />
                           </td>
 
-                          {/* Автор и дата добавления */}
                           <td className="p-2 border-r border-slate-100 text-[11px] text-slate-700">
                             <div className="font-semibold">{m.createdByName || '—'}</div>
                             <div className="font-mono text-[10px] text-slate-400 mt-0.5">
@@ -1620,7 +1592,7 @@ export function App() {
           </div>
         )}
 
-        {/* 3. СТАТУС ПРОЕКТА (ГОТОВЫЙ ЧЕК-ЛИСТ + ЗАМЕЧАНИЯ ПО ПРОЕКТУ + ТАБЛИЦА ВСТРЕЧ) */}
+        {/* 3. СТАТУС ПРОЕКТА */}
         {activeTab === 'projects' && (
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
             <datalist id="revit-versions-list">
@@ -1754,8 +1726,12 @@ export function App() {
               <div className="space-y-1.5 max-h-[75vh] overflow-y-auto">
                 {filteredProjects.map((p) => {
                   const selected = activeProject?.id === p.id;
-                  const doneCount = (p.checklist || []).filter((c) => c.done).length;
-                  const totalCount = (p.checklist || []).length;
+                  const sectionsList = p.checklistSections || [];
+                  const doneCount = sectionsList.reduce(
+                    (acc, s) => acc + s.items.filter((i) => i.status === 'Выполнено').length,
+                    0
+                  );
+                  const totalCount = sectionsList.reduce((acc, s) => acc + s.items.length, 0);
                   return (
                     <div
                       key={p.id}
@@ -1999,7 +1975,7 @@ export function App() {
                           : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
                       }`}
                     >
-                      Чек-лист и вводные ({(activeProject.checklist || []).length})
+                      Чек-лист и вводные ({activeSectionsCount})
                     </button>
                     <button
                       type="button"
@@ -2037,7 +2013,7 @@ export function App() {
                     </button>
                   </div>
 
-                  {/* Подвкладка 1: Вводные и чек-лист */}
+                  {/* Подвкладка 1: Вводные и табличный чек-лист (17 разделов + подпункты) */}
                   {projectSubTab === 'checklist' && (
                     <div className="space-y-4">
                       <div>
@@ -2055,126 +2031,23 @@ export function App() {
                         />
                       </div>
 
-                      <div className="space-y-2">
-                        <div className="flex flex-wrap items-center justify-between gap-2">
-                          <div className="font-bold text-slate-800">
-                            Чек-лист и этапы выполнения (
-                            {(activeProject.checklist || []).filter((c) => c.done).length}/
-                            {(activeProject.checklist || []).length})
-                          </div>
-
-                          {(activeProject.checklist || []).length === 0 && (
-                            <button
-                              type="button"
-                              onClick={() =>
-                                updateProjectField(activeProject, {
-                                  checklist: createDefaultChecklist(),
-                                })
-                              }
-                              className="inline-flex items-center gap-1.5 px-3 py-1 rounded-xl bg-emerald-50 hover:bg-emerald-100 text-emerald-700 font-bold border border-emerald-200"
-                            >
-                              <ListChecks size={14} /> Загрузить стандартный чек-лист SUP
-                            </button>
-                          )}
-                        </div>
-
-                        <div className="flex gap-2">
-                          <input
-                            type="text"
-                            value={newCheckItem}
-                            onChange={(e) => setNewCheckItem(e.target.value)}
-                            onKeyDown={(e) => {
-                              if (e.key === 'Enter' && newCheckItem.trim()) {
-                                e.preventDefault();
-                                const next = [
-                                  ...(activeProject.checklist || []),
-                                  { id: `chk_${Date.now()}`, text: newCheckItem.trim(), done: false },
-                                ];
-                                updateProjectField(activeProject, { checklist: next });
-                                setNewCheckItem('');
-                              }
-                            }}
-                            placeholder="Добавить свой этап в чек-лист..."
-                            className="flex-1 px-3 py-1.5 border border-slate-300 rounded-xl"
-                          />
-                          <button
-                            type="button"
-                            onClick={() => {
-                              if (!newCheckItem.trim()) return;
-                              const next = [
-                                ...(activeProject.checklist || []),
-                                { id: `chk_${Date.now()}`, text: newCheckItem.trim(), done: false },
-                              ];
-                              updateProjectField(activeProject, { checklist: next });
-                              setNewCheckItem('');
-                            }}
-                            className="bg-indigo-600 text-white px-3.5 py-1.5 rounded-xl font-bold"
-                          >
-                            Добавить
-                          </button>
-                        </div>
-
-                        <div className="divide-y divide-slate-100 border border-slate-200 rounded-2xl overflow-hidden">
-                          {(activeProject.checklist || []).map((item, idx) => (
-                            <div
-                              key={item.id}
-                              className="p-2.5 flex items-center justify-between gap-2 bg-white hover:bg-slate-50"
-                            >
-                              <label className="flex items-center gap-2.5 cursor-pointer flex-1">
-                                <input
-                                  type="checkbox"
-                                  checked={item.done}
-                                  onChange={() => {
-                                    const next = activeProject.checklist.map((c, i) =>
-                                      i === idx
-                                        ? {
-                                            ...c,
-                                            done: !c.done,
-                                            doneBy: !c.done ? actorLabel : '',
-                                            doneAt: !c.done ? todayFormatted() : '',
-                                          }
-                                        : c
-                                    );
-                                    updateProjectField(activeProject, { checklist: next });
-                                  }}
-                                  className="w-4 h-4 rounded text-indigo-600"
-                                />
-                                <span
-                                  className={
-                                    item.done
-                                      ? 'line-through text-slate-400'
-                                      : 'text-slate-800 font-medium'
-                                  }
-                                >
-                                  {item.text}
-                                </span>
-                                {item.done && item.doneBy && (
-                                  <span className="text-[10px] text-emerald-700 bg-emerald-50 px-1.5 py-0.5 rounded">
-                                    ✓ {item.doneBy}
-                                  </span>
-                                )}
-                              </label>
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  const next = activeProject.checklist.filter((_, i) => i !== idx);
-                                  updateProjectField(activeProject, { checklist: next });
-                                }}
-                                className="text-slate-400 hover:text-rose-600"
-                              >
-                                <Trash2 size={13} />
-                              </button>
-                            </div>
-                          ))}
-                        </div>
-                      </div>
+                      <ProjectChecklistTable
+                        sections={activeProject.checklistSections || []}
+                        actorName={actorLabel}
+                        onChange={(nextSections, logMsg) =>
+                          updateProjectField(
+                            activeProject,
+                            { checklistSections: nextSections },
+                            logMsg
+                          )
+                        }
+                      />
                     </div>
                   )}
 
                   {/* Подвкладка 2: ЗАМЕЧАНИЯ ПО ПРОЕКТУ */}
                   {projectSubTab === 'remarks' && (
                     <div className="space-y-4">
-                      {/* Форма добавления замечания */}
                       <form
                         onSubmit={handleAddProjectRemark}
                         onPaste={(e) =>
@@ -2245,7 +2118,6 @@ export function App() {
                           </div>
                         </div>
 
-                        {/* Мультивыбор консультантов */}
                         <div>
                           <label className="block text-[11px] font-semibold text-slate-500 mb-1">
                             К кому замечание (можно выбрать несколько):
@@ -2337,7 +2209,6 @@ export function App() {
                         </div>
                       </form>
 
-                      {/* Таблица замечаний по проекту */}
                       <div className="overflow-x-auto border border-slate-200 rounded-2xl">
                         <table className="w-full text-left border-collapse text-xs">
                           <thead>
@@ -2368,12 +2239,10 @@ export function App() {
                             ) : (
                               (activeProject.remarks || []).map((rem, idx) => (
                                 <tr key={rem.id} className="align-top hover:bg-slate-50">
-                                  {/* Автоматический номер (пересчитывается при удалении) */}
                                   <td className="p-2 border-r border-slate-100 text-center font-extrabold text-slate-800">
                                     {idx + 1}
                                   </td>
 
-                                  {/* Кто добавил */}
                                   <td className="p-2 border-r border-slate-100">
                                     <input
                                       type="text"
@@ -2385,7 +2254,6 @@ export function App() {
                                     />
                                   </td>
 
-                                  {/* Дата добавления */}
                                   <td className="p-2 border-r border-slate-100">
                                     <input
                                       type="text"
@@ -2397,7 +2265,6 @@ export function App() {
                                     />
                                   </td>
 
-                                  {/* Ревизия файла */}
                                   <td className="p-2 border-r border-slate-100">
                                     <input
                                       type="text"
@@ -2410,7 +2277,6 @@ export function App() {
                                     />
                                   </td>
 
-                                  {/* К кому (мультивыбор) */}
                                   <td className="p-2 border-r border-slate-100">
                                     <div className="flex flex-wrap gap-1">
                                       {REMARK_CONSULTANTS.map((c) => {
@@ -2438,7 +2304,6 @@ export function App() {
                                     </div>
                                   </td>
 
-                                  {/* Описание замечания */}
                                   <td className="p-2 border-r border-slate-100">
                                     <textarea
                                       rows={2}
@@ -2450,7 +2315,6 @@ export function App() {
                                     />
                                   </td>
 
-                                  {/* Скриншоты замечания (Ctrl+V и загрузка) */}
                                   <td
                                     onPaste={(e) =>
                                       handlePasteImages(e, (urls) =>
@@ -2506,7 +2370,6 @@ export function App() {
                                     </div>
                                   </td>
 
-                                  {/* Примечание */}
                                   <td className="p-2 border-r border-slate-100">
                                     <textarea
                                       rows={2}
@@ -2518,7 +2381,6 @@ export function App() {
                                     />
                                   </td>
 
-                                  {/* Статус замечания */}
                                   <td className="p-2 border-r border-slate-100">
                                     <select
                                       value={rem.status}
@@ -2544,7 +2406,6 @@ export function App() {
                                     </select>
                                   </td>
 
-                                  {/* Дата отправки */}
                                   <td className="p-2 border-r border-slate-100">
                                     <input
                                       type="text"
@@ -2557,7 +2418,6 @@ export function App() {
                                     />
                                   </td>
 
-                                  {/* Ответ */}
                                   <td className="p-2 border-r border-slate-100">
                                     <textarea
                                       rows={2}
@@ -2570,7 +2430,6 @@ export function App() {
                                     />
                                   </td>
 
-                                  {/* Дата получения ответа */}
                                   <td className="p-2 border-r border-slate-100">
                                     <input
                                       type="text"
@@ -2583,7 +2442,6 @@ export function App() {
                                     />
                                   </td>
 
-                                  {/* Скриншот ответа */}
                                   <td
                                     onPaste={(e) =>
                                       handlePasteImages(e, (urls) =>
@@ -2714,7 +2572,7 @@ export function App() {
                     </div>
                   )}
 
-                  {/* Подвкладка 4: Встречи по выбранному проекту в табличной форме со всеми скриншотами */}
+                  {/* Подвкладка 4: Встречи по выбранному проекту */}
                   {projectSubTab === 'meetings' && (
                     <div className="space-y-3">
                       <form
@@ -2878,7 +2736,7 @@ export function App() {
           </div>
         )}
 
-        {/* 4. ЗАДАЧИ КОМАНДЫ (ТАБЛИЦА AIRTABLE + МОДАЛЬНОЕ ОКНО КАРТОЧКИ) */}
+        {/* 4. ЗАДАЧИ КОМАНДЫ */}
         {activeTab === 'tasks' && (
           <TasksModule
             lang={lang}
