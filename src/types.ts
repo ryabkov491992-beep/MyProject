@@ -5,6 +5,7 @@ export type ProjectStageCode = 'SR' | 'H' | 'TR' | 'H(TR)' | 'WR' | 'W(WR)';
 export type ProjectCadEnv = 'AutoCAD' | 'Revit' | 'Revit BIM';
 
 export type TaskStatus =
+  | ''
   | 'Bank'
   | 'Pause'
   | 'Working'
@@ -14,8 +15,8 @@ export type TaskStatus =
   | 'Hold (C)'
   | 'Hold';
 
-export type ReviewStatus = 'Resend' | 'Done' | 'No Need' | 'Not Reviewed';
-export type DistributionStatus = 'In progress' | 'Done' | 'No need';
+export type ReviewStatus = '' | 'Resend' | 'Done' | 'No Need' | 'Not Reviewed';
+export type DistributionStatus = '' | 'In progress' | 'Done' | 'No need';
 
 export type DueReasonOption =
   | 'Promise'
@@ -26,6 +27,7 @@ export type DueReasonOption =
   | 'Client Pressure';
 
 export type MeetingStatus =
+  | ''
   | 'в работе'
   | 'на паузе'
   | 'передано другому'
@@ -50,6 +52,7 @@ export type ProjectRemarkStatus =
   | 'Не актуальное';
 
 export type ChecklistItemStatus =
+  | ''
   | 'Не начато'
   | 'В работе'
   | 'Ожидает ввода'
@@ -60,6 +63,7 @@ export interface ProjectChecklistRow {
   id: string;
   title: string;
   status: ChecklistItemStatus;
+  priority?: string;
   responsibleName: string;
   dueDate: string;
   note: string;
