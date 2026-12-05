@@ -65,7 +65,6 @@ import {
   createDefaultProjectSections,
 } from './components/ProjectChecklistTable';
 
-// Поле, автоматически подстраивающее высоту под многострочный текст без полос прокрутки
 interface AutoResizeTextareaProps extends React.TextareaHTMLAttributes<HTMLTextAreaElement> {
   value: string;
 }
@@ -151,7 +150,7 @@ interface MeetingsColumnFilters {
   title: string;
   decisions: string;
   hasImg: 'all' | 'yes' | 'no';
-  status: 'all' | MeetingStatus;
+  status: 'all' | '__empty__' | MeetingStatus;
   comment: string;
   author: string;
 }
@@ -172,6 +171,7 @@ const CAD_ENVS: ProjectCadEnv[] = ['AutoCAD', 'Revit', 'Revit BIM'];
 const REVIT_VERSIONS = ['2022', '2023', '2024', '2025', '2026', '2027'];
 
 const MEETING_STATUSES: MeetingStatus[] = [
+  '',
   'в работе',
   'на паузе',
   'передано другому',
@@ -213,8 +213,8 @@ const parseHours = (raw: string): number => {
 };
 
 const normalizeMeetingStatus = (m: MeetingRecord): MeetingStatus => {
-  if (m.status) return m.status;
-  return m.resolved ? 'выполнено' : 'в работе';
+  if (m.status !== undefined) return m.status;
+  return m.resolved ? 'выполнено' : '';
 };
 
 const meetingStatusBadgeClass = (st: MeetingStatus): string => {
@@ -230,7 +230,7 @@ const meetingStatusBadgeClass = (st: MeetingStatus): string => {
     case 'отменена':
       return 'bg-slate-200 text-slate-600 border-slate-300';
     default:
-      return 'bg-slate-100 text-slate-700 border-slate-200';
+      return 'bg-white text-slate-500 border-slate-300';
   }
 };
 
@@ -356,16 +356,15 @@ export function App() {
   const [remNote, setRemNote] = useState('');
   const [remScreenshots, setRemScreenshots] = useState<string[]>([]);
 
-  // Форма добавления Встреч
+  // Форма добавления Встреч (по умолчанию статус пустой)
   const [mDate, setMDate] = useState(todayFormatted());
   const [mProjId, setMProjId] = useState('');
   const [mTitle, setMTitle] = useState('Плановая встреча');
   const [mDecisions, setMDecisions] = useState('');
   const [mActionItems, setMActionItems] = useState('');
-  const [mStatus, setMStatus] = useState<MeetingStatus>('в работе');
+  const [mStatus, setMStatus] = useState<MeetingStatus>('');
   const [mScreenshots, setMScreenshots] = useState<string[]>([]);
 
-  // Персональные фильтры по всем столбцам таблицы Встреч (изолированы по firebaseUid)
   const [meetingFilters, setMeetingFilters] = useState<MeetingsColumnFilters>(
     DEFAULT_MEETINGS_FILTERS
   );
@@ -405,7 +404,7 @@ export function App() {
         try {
           localStorage.setItem(`sup_meetings_filters_${firebaseUid}`, JSON.stringify(next));
         } catch {
-          // ignore storage quota errors
+          // ignore
         }
       }
       return next;
@@ -625,7 +624,6 @@ export function App() {
     return meetings.filter((m) => {
       const st = normalizeMeetingStatus(m);
 
-      // Фильтр по проекту
       if (meetingFilters.proj === 'none') {
         if (m.projectId || m.projectNum) return false;
       } else if (meetingFilters.proj !== 'all') {
@@ -635,7 +633,6 @@ export function App() {
         if (!matchedById && !matchedByNum) return false;
       }
 
-      // Фильтр по дате встречи
       if (
         meetingFilters.date.trim() &&
         !(m.date || '').toLowerCase().includes(meetingFilters.date.trim().toLowerCase())
@@ -643,7 +640,6 @@ export function App() {
         return false;
       }
 
-      // Фильтр по краткому описанию
       if (
         meetingFilters.title.trim() &&
         !(m.title || '').toLowerCase().includes(meetingFilters.title.trim().toLowerCase())
@@ -651,7 +647,6 @@ export function App() {
         return false;
       }
 
-      // Фильтр по "Что надо исправить"
       if (
         meetingFilters.decisions.trim() &&
         !(m.decisions || '').toLowerCase().includes(meetingFilters.decisions.trim().toLowerCase())
@@ -659,15 +654,19 @@ export function App() {
         return false;
       }
 
-      // Фильтр по картинкам
       const hasShots = (m.screenshots || []).length > 0;
       if (meetingFilters.hasImg === 'yes' && !hasShots) return false;
       if (meetingFilters.hasImg === 'no' && hasShots) return false;
 
-      // Фильтр по статусу
-      if (meetingFilters.status !== 'all' && st !== meetingFilters.status) return false;
+      if (meetingFilters.status === '__empty__' && st !== '') return false;
+      if (
+        meetingFilters.status !== 'all' &&
+        meetingFilters.status !== '__empty__' &&
+        st !== meetingFilters.status
+      ) {
+        return false;
+      }
 
-      // Фильтр по комментариям
       if (
         meetingFilters.comment.trim() &&
         !(m.actionItems || '').toLowerCase().includes(meetingFilters.comment.trim().toLowerCase())
@@ -675,7 +674,6 @@ export function App() {
         return false;
       }
 
-      // Фильтр по автору / дате создания
       if (meetingFilters.author.trim()) {
         const createdFallback = m.createdAt
           ? new Date(m.createdAt).toLocaleDateString('en-GB')
@@ -925,7 +923,7 @@ export function App() {
     logAction?: string
   ) => {
     if (!currentUser) return;
-    const nextStatus = patch.status ?? normalizeMeetingStatus(meeting);
+    const nextStatus = patch.status !== undefined ? patch.status : normalizeMeetingStatus(meeting);
     await setDoc(
       doc(db, 'meetings', meeting.id),
       {
@@ -971,6 +969,9 @@ export function App() {
   const activeSectionsCount = activeProject
     ? (activeProject.checklistSections || []).reduce((acc, s) => acc + s.items.length, 0)
     : 0;
+
+  // При открытии вкладки "Замечания по проекту" разворачиваем таблицу на всю ширину
+  const isFullWidthRemarks = activeTab === 'projects' && projectSubTab === 'remarks';
 
   return (
     <div dir={lang === 'he' ? 'rtl' : 'ltr'} className="min-h-screen bg-[#f4f6fa] text-slate-900 flex flex-col">
@@ -1126,19 +1127,19 @@ export function App() {
           <div className="space-y-4">
             <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
               <div className="bg-white p-4 rounded-2xl border border-slate-200/80 shadow-xs">
-                <div className="text-xs font-medium text-slate-500">Активных проектов</div>
+                <div className="text-xs font-medium text-slate-500">{t(lang, 'activeProjectsCard')}</div>
                 <div className="text-2xl font-extrabold text-slate-900 mt-1">
                   {projects.filter((p) => p.status === 'active').length}
                 </div>
               </div>
               <div className="bg-white p-4 rounded-2xl border border-slate-200/80 shadow-xs">
-                <div className="text-xs font-medium text-slate-500">Задач в работе</div>
+                <div className="text-xs font-medium text-slate-500">{t(lang, 'tasksInWorkCard')}</div>
                 <div className="text-2xl font-extrabold text-indigo-600 mt-1">
                   {tasks.filter((tk) => tk.status === 'Working' || tk.status === 'в работе').length}
                 </div>
               </div>
               <div className="bg-white p-4 rounded-2xl border border-slate-200/80 shadow-xs">
-                <div className="text-xs font-medium text-slate-500">Активных пунктов со встреч</div>
+                <div className="text-xs font-medium text-slate-500">{t(lang, 'activeMeetingsCard')}</div>
                 <div className="text-2xl font-extrabold text-amber-600 mt-1">
                   {
                     meetings.filter((m) => {
@@ -1149,7 +1150,7 @@ export function App() {
                 </div>
               </div>
               <div className="bg-white p-4 rounded-2xl border border-slate-200/80 shadow-xs">
-                <div className="text-xs font-medium text-slate-500">Сотрудников в команде</div>
+                <div className="text-xs font-medium text-slate-500">{t(lang, 'teamMembersCard')}</div>
                 <div className="text-2xl font-extrabold text-emerald-600 mt-1">
                   {approvedUsers.length}
                 </div>
@@ -1160,9 +1161,8 @@ export function App() {
               <div className="flex items-center justify-between">
                 <h3 className="font-bold text-sm text-slate-800 flex items-center gap-1.5">
                   <UserCheck size={16} className="text-indigo-600" />
-                  Загрузка проектировщиков SUP
+                  {t(lang, 'workloadTitle')}
                 </h3>
-                <span className="text-[11px] text-slate-400">Активные задачи + учтённые часы</span>
               </div>
               <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-3 text-xs">
                 {teamWorkload.map((w) => (
@@ -1175,7 +1175,7 @@ export function App() {
                         {w.user.fullName || w.user.email}
                       </span>
                       <span className="text-[11px] font-semibold text-indigo-700">
-                        {w.activeCount} задач ({w.loggedHours.toFixed(1)} ч)
+                        {w.activeCount} ({w.loggedHours.toFixed(1)} ч)
                       </span>
                     </div>
                     <div className="w-full h-2 bg-slate-200 rounded-full overflow-hidden">
@@ -1190,16 +1190,6 @@ export function App() {
                         }`}
                       />
                     </div>
-                    <div className="flex justify-between text-[11px] text-slate-500">
-                      <span>Срочных (P0–P1): {w.urgentCount}</span>
-                      <span>
-                        {w.loadPercent >= 80
-                          ? 'Высокая нагрузка'
-                          : w.loadPercent >= 40
-                          ? 'Оптимально'
-                          : 'Есть резерв'}
-                      </span>
-                    </div>
                   </div>
                 ))}
               </div>
@@ -1207,7 +1197,7 @@ export function App() {
 
             <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
               <div className="bg-white rounded-2xl border border-slate-200/80 p-4 shadow-xs space-y-3">
-                <h3 className="font-bold text-sm text-slate-800">Задачи в работе (по приоритету)</h3>
+                <h3 className="font-bold text-sm text-slate-800">{t(lang, 'tasksInWorkCard')}</h3>
                 <div className="divide-y divide-slate-100 text-xs">
                   {tasks
                     .filter(
@@ -1248,33 +1238,29 @@ export function App() {
               <div className="bg-white rounded-2xl border border-slate-200/80 p-4 shadow-xs space-y-3">
                 <h3 className="font-bold text-sm text-slate-800 flex items-center gap-1.5">
                   <Activity size={16} className="text-indigo-600" />
-                  Последние изменения по проектам
+                  {t(lang, 'recentChangesTitle')}
                 </h3>
-                {auditLogs.length === 0 ? (
-                  <p className="text-xs text-slate-400">Изменений пока нет.</p>
-                ) : (
-                  <div className="divide-y divide-slate-100 text-xs max-h-72 overflow-y-auto">
-                    {auditLogs.slice(0, 12).map((log) => (
-                      <div key={log.id} className="py-2 flex items-start justify-between gap-2">
-                        <div>
-                          <span className="font-bold text-slate-900">{log.actorName}</span>{' '}
-                          {log.projectNum && (
-                            <span className="px-1.5 py-0.2 rounded bg-indigo-50 text-indigo-700 font-bold text-[10px]">
-                              #{log.projectNum}
-                            </span>
-                          )}{' '}
-                          <span className="text-slate-700">{log.action}</span>
-                        </div>
-                        <span className="text-[10px] text-slate-400 font-mono shrink-0">
-                          {new Date(log.createdAt).toLocaleTimeString([], {
-                            hour: '2-digit',
-                            minute: '2-digit',
-                          })}
-                        </span>
+                <div className="divide-y divide-slate-100 text-xs max-h-72 overflow-y-auto">
+                  {auditLogs.slice(0, 12).map((log) => (
+                    <div key={log.id} className="py-2 flex items-start justify-between gap-2">
+                      <div>
+                        <span className="font-bold text-slate-900">{log.actorName}</span>{' '}
+                        {log.projectNum && (
+                          <span className="px-1.5 py-0.2 rounded bg-indigo-50 text-indigo-700 font-bold text-[10px]">
+                            #{log.projectNum}
+                          </span>
+                        )}{' '}
+                        <span className="text-slate-700">{log.action}</span>
                       </div>
-                    ))}
-                  </div>
-                )}
+                      <span className="text-[10px] text-slate-400 font-mono shrink-0">
+                        {new Date(log.createdAt).toLocaleTimeString([], {
+                          hour: '2-digit',
+                          minute: '2-digit',
+                        })}
+                      </span>
+                    </div>
+                  ))}
+                </div>
               </div>
             </div>
           </div>
@@ -1291,11 +1277,9 @@ export function App() {
               className="bg-white rounded-2xl border border-slate-200/90 shadow-xs p-4 space-y-3"
             >
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <h3 className="font-bold text-sm text-slate-800">
-                  Добавить запись в журнал встреч (Ctrl+V для вставки нескольких скриншотов)
-                </h3>
+                <h3 className="font-bold text-sm text-slate-800">{t(lang, 'addMeetingTitle')}</h3>
                 <span className="text-[11px] text-slate-500">
-                  Добавит: <b className="text-slate-800">{actorLabel}</b> •{' '}
+                  <b className="text-slate-800">{actorLabel}</b> •{' '}
                   <span className="font-mono">{todayFormatted()}</span>
                 </span>
               </div>
@@ -1303,14 +1287,14 @@ export function App() {
               <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5 items-start">
                 <div className="sm:col-span-2">
                   <label className="block text-[11px] font-semibold text-slate-500 mb-1">
-                    № проекта
+                    {t(lang, 'projectNumCol')}
                   </label>
                   <select
                     value={mProjId}
                     onChange={(e) => setMProjId(e.target.value)}
                     className="w-full px-2.5 py-1.5 border border-slate-300 rounded-xl font-bold bg-white"
                   >
-                    <option value="">— Общая —</option>
+                    <option value="">—</option>
                     {projects.map((p) => (
                       <option key={p.id} value={p.id}>
                         #{p.number} — {p.name}
@@ -1321,7 +1305,7 @@ export function App() {
 
                 <div className="sm:col-span-2">
                   <label className="block text-[11px] font-semibold text-slate-500 mb-1">
-                    Дата встречи
+                    {t(lang, 'dateCol')}
                   </label>
                   <input
                     type="text"
@@ -1333,20 +1317,19 @@ export function App() {
 
                 <div className="sm:col-span-2">
                   <label className="block text-[11px] font-semibold text-slate-500 mb-1">
-                    Краткое описание
+                    {t(lang, 'shortDescCol')}
                   </label>
                   <input
                     type="text"
                     value={mTitle}
                     onChange={(e) => setMTitle(e.target.value)}
-                    placeholder="Плановая встреча"
                     className="w-full px-2.5 py-1.5 border border-slate-300 rounded-xl"
                   />
                 </div>
 
                 <div className="sm:col-span-3">
                   <label className="block text-[11px] font-semibold text-slate-500 mb-1">
-                    Что надо исправить (Shift+Enter — новая строка)
+                    {t(lang, 'whatToFixCol')}
                   </label>
                   <AutoResizeTextarea
                     required
@@ -1358,14 +1341,13 @@ export function App() {
                         handleCreateMeeting(e);
                       }
                     }}
-                    placeholder="Описание замечания / решения..."
                     className="w-full px-2.5 py-1.5 border border-slate-300 rounded-xl min-h-[34px]"
                   />
                 </div>
 
                 <div className="sm:col-span-1">
                   <label className="block text-[11px] font-semibold text-slate-500 mb-1">
-                    Статус
+                    {t(lang, 'statusCol')}
                   </label>
                   <select
                     value={mStatus}
@@ -1373,8 +1355,8 @@ export function App() {
                     className="w-full px-2 py-1.5 border border-slate-300 rounded-xl font-semibold bg-white"
                   >
                     {MEETING_STATUSES.map((st) => (
-                      <option key={st} value={st}>
-                        {st}
+                      <option key={st || 'empty'} value={st}>
+                        {st === '' ? '—' : st}
                       </option>
                     ))}
                   </select>
@@ -1382,12 +1364,11 @@ export function App() {
 
                 <div className="sm:col-span-2">
                   <label className="block text-[11px] font-semibold text-slate-500 mb-1">
-                    Комментарии
+                    {t(lang, 'commentsCol')}
                   </label>
                   <AutoResizeTextarea
                     value={mActionItems}
                     onChange={(e) => setMActionItems(e.target.value)}
-                    placeholder="Примечание..."
                     className="w-full px-2.5 py-1.5 border border-slate-300 rounded-xl min-h-[34px]"
                   />
                 </div>
@@ -1397,7 +1378,7 @@ export function App() {
                 <div className="flex items-center gap-2.5 flex-wrap">
                   <label className="cursor-pointer inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-indigo-50 hover:bg-indigo-100 text-indigo-700 font-semibold border border-indigo-200 transition-colors">
                     <ImageIcon size={14} />
-                    <span>+ Картинки ({mScreenshots.length}) или Ctrl+V</span>
+                    <span>+ ({mScreenshots.length}) Ctrl+V</span>
                     <input
                       type="file"
                       accept="image/*"
@@ -1433,21 +1414,18 @@ export function App() {
                   type="submit"
                   className="bg-indigo-600 hover:bg-indigo-700 text-white px-4 py-2 rounded-xl font-bold shadow-xs transition-colors"
                 >
-                  + Добавить в таблицу
+                  {t(lang, 'addToTableBtn')}
                 </button>
               </div>
             </form>
 
-            {/* Таблица встреч с персональными фильтрами по всем колонкам */}
+            {/* Таблица встреч */}
             <div className="bg-white rounded-2xl border border-slate-200/90 shadow-xs overflow-x-auto">
               <div className="px-4 py-2.5 bg-slate-50 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
                 <div className="flex items-center gap-2">
                   <span className="font-bold text-slate-700 flex items-center gap-1.5">
                     <Filter size={13} className="text-indigo-600" />
-                    Журнал встреч ({filteredMeetings.length} из {meetings.length})
-                  </span>
-                  <span className="text-[11px] text-slate-400">
-                    • Фильтры сохраняются индивидуально для {actorLabel}
+                    {t(lang, 'tabMeetings')} ({filteredMeetings.length} / {meetings.length})
                   </span>
                 </div>
 
@@ -1457,7 +1435,7 @@ export function App() {
                     onClick={resetMeetingFilters}
                     className="text-rose-600 hover:underline font-semibold text-[11px]"
                   >
-                    Сбросить мои фильтры
+                    {t(lang, 'resetFiltersBtn')}
                   </button>
                 )}
               </div>
@@ -1465,14 +1443,24 @@ export function App() {
               <table className="w-full text-left border-collapse">
                 <thead>
                   <tr className="bg-slate-900 text-white text-[11px] uppercase">
-                    <th className="p-2.5 border-r border-slate-700 w-32">№ проекта</th>
-                    <th className="p-2.5 border-r border-slate-700 w-28">Дата</th>
-                    <th className="p-2.5 border-r border-slate-700 min-w-[150px]">Краткое описание</th>
-                    <th className="p-2.5 border-r border-slate-700 min-w-[260px]">Что надо исправить</th>
-                    <th className="p-2.5 border-r border-slate-700 min-w-[180px]">Картинки (Ctrl+V)</th>
-                    <th className="p-2.5 border-r border-slate-700 w-40">Статус</th>
-                    <th className="p-2.5 border-r border-slate-700 min-w-[190px]">Комментарии</th>
-                    <th className="p-2.5 border-r border-slate-700 min-w-[140px]">Добавил / Дата</th>
+                    <th className="p-2.5 border-r border-slate-700 w-32">{t(lang, 'projectNumCol')}</th>
+                    <th className="p-2.5 border-r border-slate-700 w-28">{t(lang, 'dateCol')}</th>
+                    <th className="p-2.5 border-r border-slate-700 min-w-[150px]">
+                      {t(lang, 'shortDescCol')}
+                    </th>
+                    <th className="p-2.5 border-r border-slate-700 min-w-[260px]">
+                      {t(lang, 'whatToFixCol')}
+                    </th>
+                    <th className="p-2.5 border-r border-slate-700 min-w-[180px]">
+                      {t(lang, 'imagesCol')}
+                    </th>
+                    <th className="p-2.5 border-r border-slate-700 w-40">{t(lang, 'statusCol')}</th>
+                    <th className="p-2.5 border-r border-slate-700 min-w-[190px]">
+                      {t(lang, 'commentsCol')}
+                    </th>
+                    <th className="p-2.5 border-r border-slate-700 min-w-[140px]">
+                      {t(lang, 'addedByCol')}
+                    </th>
                     <th className="p-2.5 text-center w-10">×</th>
                   </tr>
                   <tr className="bg-slate-100 border-b border-slate-300 text-[11px]">
@@ -1480,14 +1468,10 @@ export function App() {
                       <select
                         value={meetingFilters.proj}
                         onChange={(e) => updateMeetingFilter('proj', e.target.value)}
-                        className={`w-full px-1.5 py-1 border rounded font-normal text-slate-800 ${
-                          meetingFilters.proj !== 'all'
-                            ? 'bg-indigo-50 border-indigo-400 font-semibold'
-                            : 'bg-white border-slate-300'
-                        }`}
+                        className="w-full px-1.5 py-1 border border-slate-300 rounded font-normal text-slate-800 bg-white"
                       >
-                        <option value="all">Все проекты</option>
-                        <option value="none">— Общие (без №) —</option>
+                        <option value="all">{t(lang, 'allProjects')}</option>
+                        <option value="none">—</option>
                         {projects.map((p) => (
                           <option key={p.id} value={p.id}>
                             #{p.number} — {p.name}
@@ -1500,12 +1484,7 @@ export function App() {
                         type="text"
                         value={meetingFilters.date}
                         onChange={(e) => updateMeetingFilter('date', e.target.value)}
-                        placeholder="Дата..."
-                        className={`w-full px-1.5 py-1 border rounded font-normal text-slate-800 ${
-                          meetingFilters.date
-                            ? 'bg-indigo-50 border-indigo-400 font-semibold'
-                            : 'bg-white border-slate-300'
-                        }`}
+                        className="w-full px-1.5 py-1 border border-slate-300 rounded font-normal text-slate-800 bg-white"
                       />
                     </th>
                     <th className="p-1.5 border-r border-slate-200">
@@ -1513,12 +1492,7 @@ export function App() {
                         type="text"
                         value={meetingFilters.title}
                         onChange={(e) => updateMeetingFilter('title', e.target.value)}
-                        placeholder="Описание..."
-                        className={`w-full px-1.5 py-1 border rounded font-normal text-slate-800 ${
-                          meetingFilters.title
-                            ? 'bg-indigo-50 border-indigo-400 font-semibold'
-                            : 'bg-white border-slate-300'
-                        }`}
+                        className="w-full px-1.5 py-1 border border-slate-300 rounded font-normal text-slate-800 bg-white"
                       />
                     </th>
                     <th className="p-1.5 border-r border-slate-200">
@@ -1526,41 +1500,29 @@ export function App() {
                         type="text"
                         value={meetingFilters.decisions}
                         onChange={(e) => updateMeetingFilter('decisions', e.target.value)}
-                        placeholder="Поиск по тексту..."
-                        className={`w-full px-1.5 py-1 border rounded font-normal text-slate-800 ${
-                          meetingFilters.decisions
-                            ? 'bg-indigo-50 border-indigo-400 font-semibold'
-                            : 'bg-white border-slate-300'
-                        }`}
+                        className="w-full px-1.5 py-1 border border-slate-300 rounded font-normal text-slate-800 bg-white"
                       />
                     </th>
                     <th className="p-1.5 border-r border-slate-200">
                       <select
                         value={meetingFilters.hasImg}
                         onChange={(e) => updateMeetingFilter('hasImg', e.target.value as any)}
-                        className={`w-full px-1.5 py-1 border rounded font-normal text-slate-800 ${
-                          meetingFilters.hasImg !== 'all'
-                            ? 'bg-indigo-50 border-indigo-400 font-semibold'
-                            : 'bg-white border-slate-300'
-                        }`}
+                        className="w-full px-1.5 py-1 border border-slate-300 rounded font-normal text-slate-800 bg-white"
                       >
-                        <option value="all">Все</option>
-                        <option value="yes">С картинкой</option>
-                        <option value="no">Без картинки</option>
+                        <option value="all">—</option>
+                        <option value="yes">+ Img</option>
+                        <option value="no">- Img</option>
                       </select>
                     </th>
                     <th className="p-1.5 border-r border-slate-200">
                       <select
                         value={meetingFilters.status}
                         onChange={(e) => updateMeetingFilter('status', e.target.value as any)}
-                        className={`w-full px-1.5 py-1 border rounded font-normal text-slate-800 ${
-                          meetingFilters.status !== 'all'
-                            ? 'bg-indigo-50 border-indigo-400 font-semibold'
-                            : 'bg-white border-slate-300'
-                        }`}
+                        className="w-full px-1.5 py-1 border border-slate-300 rounded font-normal text-slate-800 bg-white"
                       >
-                        <option value="all">Все статусы</option>
-                        {MEETING_STATUSES.map((st) => (
+                        <option value="all">{t(lang, 'allStatuses')}</option>
+                        <option value="__empty__">{t(lang, 'noStatusLabel')}</option>
+                        {MEETING_STATUSES.filter((s) => s !== '').map((st) => (
                           <option key={st} value={st}>
                             {st}
                           </option>
@@ -1572,12 +1534,7 @@ export function App() {
                         type="text"
                         value={meetingFilters.comment}
                         onChange={(e) => updateMeetingFilter('comment', e.target.value)}
-                        placeholder="Коммент..."
-                        className={`w-full px-1.5 py-1 border rounded font-normal text-slate-800 ${
-                          meetingFilters.comment
-                            ? 'bg-indigo-50 border-indigo-400 font-semibold'
-                            : 'bg-white border-slate-300'
-                        }`}
+                        className="w-full px-1.5 py-1 border border-slate-300 rounded font-normal text-slate-800 bg-white"
                       />
                     </th>
                     <th className="p-1.5 border-r border-slate-200">
@@ -1585,195 +1542,178 @@ export function App() {
                         type="text"
                         value={meetingFilters.author}
                         onChange={(e) => updateMeetingFilter('author', e.target.value)}
-                        placeholder="Автор / дата..."
-                        className={`w-full px-1.5 py-1 border rounded font-normal text-slate-800 ${
-                          meetingFilters.author
-                            ? 'bg-indigo-50 border-indigo-400 font-semibold'
-                            : 'bg-white border-slate-300'
-                        }`}
+                        className="w-full px-1.5 py-1 border border-slate-300 rounded font-normal text-slate-800 bg-white"
                       />
                     </th>
                     <th className="p-1.5" />
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-200">
-                  {filteredMeetings.length === 0 ? (
-                    <tr>
-                      <td colSpan={9} className="p-8 text-center text-slate-400">
-                        Записей по выбранным фильтрам нет.
-                      </td>
-                    </tr>
-                  ) : (
-                    filteredMeetings.map((m) => {
-                      const currentSt = normalizeMeetingStatus(m);
-                      return (
-                        <tr
-                          key={m.id}
-                          onPaste={(e) =>
-                            handlePasteImages(e, (urls) =>
+                  {filteredMeetings.map((m) => {
+                    const currentSt = normalizeMeetingStatus(m);
+                    return (
+                      <tr
+                        key={m.id}
+                        onPaste={(e) =>
+                          handlePasteImages(e, (urls) =>
+                            updateMeetingField(m, {
+                              screenshots: [...(m.screenshots || []), ...urls],
+                            })
+                          )
+                        }
+                        className={`align-top transition-colors hover:bg-indigo-50/30 ${
+                          currentSt === 'выполнено'
+                            ? 'bg-emerald-50/30'
+                            : currentSt === 'отменена'
+                            ? 'bg-slate-100/70 opacity-75'
+                            : ''
+                        }`}
+                      >
+                        <td className="p-2 border-r border-slate-100">
+                          <select
+                            value={m.projectId || ''}
+                            onChange={(e) => {
+                              const p = projects.find((pr) => pr.id === e.target.value);
                               updateMeetingField(m, {
-                                screenshots: [...(m.screenshots || []), ...urls],
-                              })
-                            )
-                          }
-                          className={`align-top transition-colors hover:bg-indigo-50/30 ${
-                            currentSt === 'выполнено'
-                              ? 'bg-emerald-50/30'
-                              : currentSt === 'отменена'
-                              ? 'bg-slate-100/70 opacity-75'
-                              : ''
-                          }`}
-                        >
-                          <td className="p-2 border-r border-slate-100">
-                            <select
-                              value={m.projectId || ''}
-                              onChange={(e) => {
-                                const p = projects.find((pr) => pr.id === e.target.value);
-                                updateMeetingField(m, {
-                                  projectId: p?.id || '',
-                                  projectNum: p?.number || '',
-                                });
-                              }}
-                              className="w-full px-1.5 py-1 rounded-lg border border-transparent hover:border-slate-300 focus:border-indigo-500 bg-transparent focus:bg-white font-extrabold text-indigo-700"
-                            >
-                              <option value="">{m.projectNum ? `#${m.projectNum}` : '— Общая —'}</option>
-                              {projects.map((p) => (
-                                <option key={p.id} value={p.id}>
-                                  #{p.number}
-                                </option>
-                              ))}
-                            </select>
-                          </td>
+                                projectId: p?.id || '',
+                                projectNum: p?.number || '',
+                              });
+                            }}
+                            className="w-full px-1.5 py-1 rounded-lg border border-transparent hover:border-slate-300 focus:border-indigo-500 bg-transparent focus:bg-white font-extrabold text-indigo-700"
+                          >
+                            <option value="">{m.projectNum ? `#${m.projectNum}` : '—'}</option>
+                            {projects.map((p) => (
+                              <option key={p.id} value={p.id}>
+                                #{p.number}
+                              </option>
+                            ))}
+                          </select>
+                        </td>
 
-                          <td className="p-2 border-r border-slate-100">
-                            <input
-                              type="text"
-                              value={m.date}
-                              onChange={(e) => updateMeetingField(m, { date: e.target.value })}
-                              className="w-full px-1.5 py-1 rounded-lg border border-transparent hover:border-slate-300 focus:border-indigo-500 bg-transparent focus:bg-white font-mono text-slate-700"
-                            />
-                          </td>
+                        <td className="p-2 border-r border-slate-100">
+                          <input
+                            type="text"
+                            value={m.date}
+                            onChange={(e) => updateMeetingField(m, { date: e.target.value })}
+                            className="w-full px-1.5 py-1 rounded-lg border border-transparent hover:border-slate-300 focus:border-indigo-500 bg-transparent focus:bg-white font-mono text-slate-700"
+                          />
+                        </td>
 
-                          <td className="p-2 border-r border-slate-100">
-                            <input
-                              type="text"
-                              value={m.title}
-                              onChange={(e) => updateMeetingField(m, { title: e.target.value })}
-                              className="w-full px-1.5 py-1 rounded-lg border border-transparent hover:border-slate-300 focus:border-indigo-500 bg-transparent focus:bg-white font-semibold text-slate-800"
-                            />
-                          </td>
+                        <td className="p-2 border-r border-slate-100">
+                          <input
+                            type="text"
+                            value={m.title}
+                            onChange={(e) => updateMeetingField(m, { title: e.target.value })}
+                            className="w-full px-1.5 py-1 rounded-lg border border-transparent hover:border-slate-300 focus:border-indigo-500 bg-transparent focus:bg-white font-semibold text-slate-800"
+                          />
+                        </td>
 
-                          <td className="p-2 border-r border-slate-100">
-                            <AutoResizeTextarea
-                              value={m.decisions || ''}
-                              onChange={(e) => updateMeetingField(m, { decisions: e.target.value })}
-                              className="w-full bg-transparent border border-transparent hover:border-slate-300 focus:bg-white focus:border-indigo-500 rounded-lg p-1.5 text-slate-800 whitespace-pre-wrap"
-                            />
-                          </td>
+                        <td className="p-2 border-r border-slate-100">
+                          <AutoResizeTextarea
+                            value={m.decisions || ''}
+                            onChange={(e) => updateMeetingField(m, { decisions: e.target.value })}
+                            className="w-full bg-transparent border border-transparent hover:border-slate-300 focus:bg-white focus:border-indigo-500 rounded-lg p-1.5 text-slate-800 whitespace-pre-wrap"
+                          />
+                        </td>
 
-                          <td className="p-2 border-r border-slate-100">
-                            <div className="flex flex-wrap items-center gap-1.5">
-                              {(m.screenshots || []).map((img, i) => (
-                                <div key={i} className="relative group">
-                                  <img
-                                    src={img}
-                                    onClick={() => setPreviewImage(img)}
-                                    alt="meeting"
-                                    className="w-14 h-11 object-cover rounded-lg border border-slate-300 cursor-zoom-in shadow-2xs"
-                                  />
-                                  <button
-                                    type="button"
-                                    onClick={() =>
-                                      updateMeetingField(m, {
-                                        screenshots: (m.screenshots || []).filter((_, idx) => idx !== i),
-                                      })
-                                    }
-                                    className="absolute -top-1.5 -right-1.5 bg-rose-600 text-white rounded-full p-0.5 opacity-0 group-hover:opacity-100 shadow"
-                                  >
-                                    <X size={9} />
-                                  </button>
-                                </div>
-                              ))}
-                              <label
-                                title="Добавить несколько фото или вставьте через Ctrl+V"
-                                className="cursor-pointer w-8 h-8 rounded-lg border border-dashed border-slate-300 flex items-center justify-center text-slate-400 hover:text-indigo-600 hover:border-indigo-400 bg-slate-50"
-                              >
-                                <Plus size={14} />
-                                <input
-                                  type="file"
-                                  accept="image/*"
-                                  multiple
-                                  className="hidden"
-                                  onChange={async (e) => {
-                                    const urls = await compressFilesList(e.target.files);
-                                    updateMeetingField(m, {
-                                      screenshots: [...(m.screenshots || []), ...urls],
-                                    });
-                                  }}
+                        <td className="p-2 border-r border-slate-100">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            {(m.screenshots || []).map((img, i) => (
+                              <div key={i} className="relative group">
+                                <img
+                                  src={img}
+                                  onClick={() => setPreviewImage(img)}
+                                  alt="meeting"
+                                  className="w-14 h-11 object-cover rounded-lg border border-slate-300 cursor-zoom-in shadow-2xs"
                                 />
-                              </label>
-                            </div>
-                          </td>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    updateMeetingField(m, {
+                                      screenshots: (m.screenshots || []).filter((_, idx) => idx !== i),
+                                    })
+                                  }
+                                  className="absolute -top-1.5 -right-1.5 bg-rose-600 text-white rounded-full p-0.5 opacity-0 group-hover:opacity-100 shadow"
+                                >
+                                  <X size={9} />
+                                </button>
+                              </div>
+                            ))}
+                            <label className="cursor-pointer w-8 h-8 rounded-lg border border-dashed border-slate-300 flex items-center justify-center text-slate-400 hover:text-indigo-600 hover:border-indigo-400 bg-slate-50">
+                              <Plus size={14} />
+                              <input
+                                type="file"
+                                accept="image/*"
+                                multiple
+                                className="hidden"
+                                onChange={async (e) => {
+                                  const urls = await compressFilesList(e.target.files);
+                                  updateMeetingField(m, {
+                                    screenshots: [...(m.screenshots || []), ...urls],
+                                  });
+                                }}
+                              />
+                            </label>
+                          </div>
+                        </td>
 
-                          <td className="p-2 border-r border-slate-100">
-                            <select
-                              value={currentSt}
-                              onChange={(e) => {
-                                const nextSt = e.target.value as MeetingStatus;
-                                updateMeetingField(
-                                  m,
-                                  {
-                                    status: nextSt,
-                                    resolved: nextSt === 'выполнено',
-                                    resolvedByName: nextSt === 'выполнено' ? actorLabel : '',
-                                  },
-                                  `Изменил статус встречи (#${m.projectNum || '—'}) на «${nextSt}»`
-                                );
-                              }}
-                              className={`w-full px-2 py-1.5 rounded-xl border font-bold text-[11px] cursor-pointer ${meetingStatusBadgeClass(
-                                currentSt
-                              )}`}
-                            >
-                              {MEETING_STATUSES.map((st) => (
-                                <option key={st} value={st} className="bg-white text-slate-900">
-                                  {st}
-                                </option>
-                              ))}
-                            </select>
-                          </td>
+                        <td className="p-2 border-r border-slate-100">
+                          <select
+                            value={currentSt}
+                            onChange={(e) => {
+                              const nextSt = e.target.value as MeetingStatus;
+                              updateMeetingField(
+                                m,
+                                {
+                                  status: nextSt,
+                                  resolved: nextSt === 'выполнено',
+                                  resolvedByName: nextSt === 'выполнено' ? actorLabel : '',
+                                },
+                                `Изменил статус встречи (#${m.projectNum || '—'}) на «${nextSt || '—'}»`
+                              );
+                            }}
+                            className={`w-full px-2 py-1.5 rounded-xl border font-bold text-[11px] cursor-pointer ${meetingStatusBadgeClass(
+                              currentSt
+                            )}`}
+                          >
+                            {MEETING_STATUSES.map((st) => (
+                              <option key={st || 'empty'} value={st} className="bg-white text-slate-900">
+                                {st === '' ? '—' : st}
+                              </option>
+                            ))}
+                          </select>
+                        </td>
 
-                          <td className="p-2 border-r border-slate-100">
-                            <AutoResizeTextarea
-                              value={m.actionItems || ''}
-                              onChange={(e) => updateMeetingField(m, { actionItems: e.target.value })}
-                              placeholder="Комментарий..."
-                              className="w-full bg-transparent border border-transparent hover:border-slate-300 focus:bg-white focus:border-indigo-500 rounded-lg p-1.5 text-slate-600 whitespace-pre-wrap"
-                            />
-                          </td>
+                        <td className="p-2 border-r border-slate-100">
+                          <AutoResizeTextarea
+                            value={m.actionItems || ''}
+                            onChange={(e) => updateMeetingField(m, { actionItems: e.target.value })}
+                            className="w-full bg-transparent border border-transparent hover:border-slate-300 focus:bg-white focus:border-indigo-500 rounded-lg p-1.5 text-slate-600 whitespace-pre-wrap"
+                          />
+                        </td>
 
-                          <td className="p-2 border-r border-slate-100 text-[11px] text-slate-700">
-                            <div className="font-semibold">{m.createdByName || '—'}</div>
-                            <div className="font-mono text-[10px] text-slate-400 mt-0.5">
-                              {m.createdDate ||
-                                (m.createdAt
-                                  ? new Date(m.createdAt).toLocaleDateString('en-GB')
-                                  : '')}
-                            </div>
-                          </td>
+                        <td className="p-2 border-r border-slate-100 text-[11px] text-slate-700">
+                          <div className="font-semibold">{m.createdByName || '—'}</div>
+                          <div className="font-mono text-[10px] text-slate-400 mt-0.5">
+                            {m.createdDate ||
+                              (m.createdAt
+                                ? new Date(m.createdAt).toLocaleDateString('en-GB')
+                                : '')}
+                          </div>
+                        </td>
 
-                          <td className="p-2 text-center">
-                            <button
-                              type="button"
-                              onClick={() => deleteDoc(doc(db, 'meetings', m.id))}
-                              className="text-slate-400 hover:text-rose-600 p-1 rounded"
-                            >
-                              <Trash2 size={14} />
-                            </button>
-                          </td>
-                        </tr>
-                      );
-                    })
-                  )}
+                        <td className="p-2 text-center">
+                          <button
+                            type="button"
+                            onClick={() => deleteDoc(doc(db, 'meetings', m.id))}
+                            className="text-slate-400 hover:text-rose-600 p-1 rounded"
+                          >
+                            <Trash2 size={14} />
+                          </button>
+                        </td>
+                      </tr>
+                    );
+                  })}
                 </tbody>
               </table>
             </div>
@@ -1804,175 +1744,178 @@ export function App() {
               ))}
             </datalist>
 
-            <div className="lg:col-span-3 space-y-3">
-              <div className="bg-white p-3 rounded-2xl border border-slate-200/90 shadow-xs space-y-2">
-                <div className="flex items-center gap-2">
-                  <div className="relative flex-1">
-                    <Search size={14} className="absolute left-2.5 top-2.5 text-slate-400" />
-                    <input
-                      type="text"
-                      value={searchQuery}
-                      onChange={(e) => setSearchQuery(e.target.value)}
-                      placeholder="Поиск проекта..."
-                      className="w-full pl-8 pr-2.5 py-1.5 border border-slate-300 rounded-xl text-xs"
-                    />
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => setNewProjectOpen(!newProjectOpen)}
-                    className="bg-indigo-600 hover:bg-indigo-700 text-white px-3 py-1.5 rounded-xl text-xs font-bold flex items-center gap-1 shrink-0"
-                  >
-                    <Plus size={14} /> Проект
-                  </button>
-                </div>
-
-                {newProjectOpen && (
-                  <form
-                    onSubmit={handleCreateProject}
-                    className="pt-2 border-t border-slate-200 space-y-2 text-xs"
-                  >
-                    <div className="grid grid-cols-3 gap-2">
+            {/* Левая панель списка проектов скрывается при открытии «Замечаний по проекту» для полной ширины таблицы */}
+            {!isFullWidthRemarks && (
+              <div className="lg:col-span-3 space-y-3">
+                <div className="bg-white p-3 rounded-2xl border border-slate-200/90 shadow-xs space-y-2">
+                  <div className="flex items-center gap-2">
+                    <div className="relative flex-1">
+                      <Search size={14} className="absolute left-2.5 top-2.5 text-slate-400" />
                       <input
                         type="text"
-                        required
-                        value={pNum}
-                        onChange={(e) => setPNum(e.target.value)}
-                        placeholder="№ (1772)"
-                        className="px-2 py-1.5 border border-slate-300 rounded-lg font-bold"
+                        value={searchQuery}
+                        onChange={(e) => setSearchQuery(e.target.value)}
+                        placeholder={t(lang, 'searchPlaceholder')}
+                        className="w-full pl-8 pr-2.5 py-1.5 border border-slate-300 rounded-xl text-xs"
                       />
-                      <input
-                        type="text"
-                        required
-                        value={pName}
-                        onChange={(e) => setPName(e.target.value)}
-                        placeholder="Название объекта"
-                        className="col-span-2 px-2 py-1.5 border border-slate-300 rounded-lg"
-                      />
-                    </div>
-                    <input
-                      type="text"
-                      value={pClient}
-                      onChange={(e) => setPClient(e.target.value)}
-                      placeholder="Заказчик / Архитектор"
-                      className="w-full px-2 py-1.5 border border-slate-300 rounded-lg"
-                    />
-                    <div className="grid grid-cols-3 gap-2">
-                      <select
-                        value={pStage}
-                        onChange={(e) => setPStage(e.target.value as ProjectStageCode)}
-                        className="px-2 py-1.5 border border-slate-300 rounded-lg font-semibold"
-                      >
-                        {PROJECT_STAGES.map((st) => (
-                          <option key={st} value={st}>
-                            {st}
-                          </option>
-                        ))}
-                      </select>
-                      <select
-                        value={pCadEnv}
-                        onChange={(e) => setPCadEnv(e.target.value as ProjectCadEnv)}
-                        className="px-2 py-1.5 border border-slate-300 rounded-lg font-semibold"
-                      >
-                        {CAD_ENVS.map((env) => (
-                          <option key={env} value={env}>
-                            {env}
-                          </option>
-                        ))}
-                      </select>
-                      {pCadEnv !== 'AutoCAD' && (
-                        <input
-                          type="text"
-                          list="revit-versions-list"
-                          value={pRevitVer}
-                          onChange={(e) => setPRevitVer(e.target.value)}
-                          placeholder="2024"
-                          className="px-2 py-1.5 border border-slate-300 rounded-lg font-semibold"
-                        />
-                      )}
-                    </div>
-                    <div className="grid grid-cols-2 gap-2">
-                      <select
-                        value={pRespUid}
-                        onChange={(e) => setPRespUid(e.target.value)}
-                        className="px-2 py-1.5 border border-slate-300 rounded-lg"
-                      >
-                        <option value="">Отв. (я)</option>
-                        {approvedUsers.map((u) => (
-                          <option key={u.uid} value={u.uid}>
-                            {u.fullName || u.email}
-                          </option>
-                        ))}
-                      </select>
-                      <select
-                        value={pCoordUid}
-                        onChange={(e) => setPCoordUid(e.target.value)}
-                        className="px-2 py-1.5 border border-slate-300 rounded-lg"
-                      >
-                        <option value="">Коорд. (нет)</option>
-                        {approvedUsers.map((u) => (
-                          <option key={u.uid} value={u.uid}>
-                            {u.fullName || u.email}
-                          </option>
-                        ))}
-                      </select>
                     </div>
                     <button
-                      type="submit"
-                      className="w-full bg-emerald-600 hover:bg-emerald-700 text-white py-1.5 rounded-lg font-bold"
+                      type="button"
+                      onClick={() => setNewProjectOpen(!newProjectOpen)}
+                      className="bg-indigo-600 hover:bg-indigo-700 text-white px-3 py-1.5 rounded-xl text-xs font-bold flex items-center gap-1 shrink-0"
                     >
-                      Сохранить проект
+                      <Plus size={14} /> {t(lang, 'projectBtn')}
                     </button>
-                  </form>
-                )}
-              </div>
+                  </div>
 
-              <div className="space-y-1.5 max-h-[75vh] overflow-y-auto">
-                {filteredProjects.map((p) => {
-                  const selected = activeProject?.id === p.id;
-                  const sectionsList = p.checklistSections || [];
-                  const doneCount = sectionsList.reduce(
-                    (acc, s) => acc + s.items.filter((i) => i.status === 'Выполнено').length,
-                    0
-                  );
-                  const totalCount = sectionsList.reduce((acc, s) => acc + s.items.length, 0);
-                  return (
-                    <div
-                      key={p.id}
-                      onClick={() => setSelectedProjectId(p.id)}
-                      className={`p-3 rounded-2xl border cursor-pointer transition-all text-xs ${
-                        selected
-                          ? 'bg-indigo-50/90 border-indigo-400 shadow-xs'
-                          : 'bg-white border-slate-200/90 hover:border-slate-300'
-                      }`}
+                  {newProjectOpen && (
+                    <form
+                      onSubmit={handleCreateProject}
+                      className="pt-2 border-t border-slate-200 space-y-2 text-xs"
                     >
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="font-extrabold text-sm text-indigo-700">#{p.number}</span>
-                        <div className="flex items-center gap-1">
-                          <span className="px-1.5 py-0.5 rounded-md bg-slate-100 text-slate-700 font-bold text-[10px]">
-                            {p.stage}
-                          </span>
-                          <span className="px-1.5 py-0.5 rounded-md bg-sky-50 text-sky-700 font-semibold text-[10px]">
-                            {p.cadEnv}
-                            {p.cadEnv !== 'AutoCAD' && p.revitVersion ? ` ${p.revitVersion}` : ''}
-                          </span>
-                        </div>
+                      <div className="grid grid-cols-3 gap-2">
+                        <input
+                          type="text"
+                          required
+                          value={pNum}
+                          onChange={(e) => setPNum(e.target.value)}
+                          placeholder="№ (1772)"
+                          className="px-2 py-1.5 border border-slate-300 rounded-lg font-bold"
+                        />
+                        <input
+                          type="text"
+                          required
+                          value={pName}
+                          onChange={(e) => setPName(e.target.value)}
+                          placeholder="Название объекта"
+                          className="col-span-2 px-2 py-1.5 border border-slate-300 rounded-lg"
+                        />
                       </div>
-                      <div className="font-bold text-slate-900 mt-1 truncate">{p.name}</div>
-                      <div className="flex items-center justify-between text-[11px] text-slate-500 mt-1.5">
-                        <span className="truncate">{p.responsibleName || '—'}</span>
-                        {totalCount > 0 && (
-                          <span className="font-semibold text-emerald-700 shrink-0">
-                            {doneCount}/{totalCount}
-                          </span>
+                      <input
+                        type="text"
+                        value={pClient}
+                        onChange={(e) => setPClient(e.target.value)}
+                        placeholder="Заказчик / Архитектор"
+                        className="w-full px-2 py-1.5 border border-slate-300 rounded-lg"
+                      />
+                      <div className="grid grid-cols-3 gap-2">
+                        <select
+                          value={pStage}
+                          onChange={(e) => setPStage(e.target.value as ProjectStageCode)}
+                          className="px-2 py-1.5 border border-slate-300 rounded-lg font-semibold"
+                        >
+                          {PROJECT_STAGES.map((st) => (
+                            <option key={st} value={st}>
+                              {st}
+                            </option>
+                          ))}
+                        </select>
+                        <select
+                          value={pCadEnv}
+                          onChange={(e) => setPCadEnv(e.target.value as ProjectCadEnv)}
+                          className="px-2 py-1.5 border border-slate-300 rounded-lg font-semibold"
+                        >
+                          {CAD_ENVS.map((env) => (
+                            <option key={env} value={env}>
+                              {env}
+                            </option>
+                          ))}
+                        </select>
+                        {pCadEnv !== 'AutoCAD' && (
+                          <input
+                            type="text"
+                            list="revit-versions-list"
+                            value={pRevitVer}
+                            onChange={(e) => setPRevitVer(e.target.value)}
+                            placeholder="2024"
+                            className="px-2 py-1.5 border border-slate-300 rounded-lg font-semibold"
+                          />
                         )}
                       </div>
-                    </div>
-                  );
-                })}
-              </div>
-            </div>
+                      <div className="grid grid-cols-2 gap-2">
+                        <select
+                          value={pRespUid}
+                          onChange={(e) => setPRespUid(e.target.value)}
+                          className="px-2 py-1.5 border border-slate-300 rounded-lg"
+                        >
+                          <option value="">Отв. (я)</option>
+                          {approvedUsers.map((u) => (
+                            <option key={u.uid} value={u.uid}>
+                              {u.fullName || u.email}
+                            </option>
+                          ))}
+                        </select>
+                        <select
+                          value={pCoordUid}
+                          onChange={(e) => setPCoordUid(e.target.value)}
+                          className="px-2 py-1.5 border border-slate-300 rounded-lg"
+                        >
+                          <option value="">Коорд. (нет)</option>
+                          {approvedUsers.map((u) => (
+                            <option key={u.uid} value={u.uid}>
+                              {u.fullName || u.email}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                      <button
+                        type="submit"
+                        className="w-full bg-emerald-600 hover:bg-emerald-700 text-white py-1.5 rounded-lg font-bold"
+                      >
+                        {t(lang, 'createSaveBtn')}
+                      </button>
+                    </form>
+                  )}
+                </div>
 
-            <div className="lg:col-span-9">
+                <div className="space-y-1.5 max-h-[75vh] overflow-y-auto">
+                  {filteredProjects.map((p) => {
+                    const selected = activeProject?.id === p.id;
+                    const sectionsList = p.checklistSections || [];
+                    const doneCount = sectionsList.reduce(
+                      (acc, s) => acc + s.items.filter((i) => i.status === 'Выполнено').length,
+                      0
+                    );
+                    const totalCount = sectionsList.reduce((acc, s) => acc + s.items.length, 0);
+                    return (
+                      <div
+                        key={p.id}
+                        onClick={() => setSelectedProjectId(p.id)}
+                        className={`p-3 rounded-2xl border cursor-pointer transition-all text-xs ${
+                          selected
+                            ? 'bg-indigo-50/90 border-indigo-400 shadow-xs'
+                            : 'bg-white border-slate-200/90 hover:border-slate-300'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-extrabold text-sm text-indigo-700">#{p.number}</span>
+                          <div className="flex items-center gap-1">
+                            <span className="px-1.5 py-0.5 rounded-md bg-slate-100 text-slate-700 font-bold text-[10px]">
+                              {p.stage}
+                            </span>
+                            <span className="px-1.5 py-0.5 rounded-md bg-sky-50 text-sky-700 font-semibold text-[10px]">
+                              {p.cadEnv}
+                              {p.cadEnv !== 'AutoCAD' && p.revitVersion ? ` ${p.revitVersion}` : ''}
+                            </span>
+                          </div>
+                        </div>
+                        <div className="font-bold text-slate-900 mt-1 truncate">{p.name}</div>
+                        <div className="flex items-center justify-between text-[11px] text-slate-500 mt-1.5">
+                          <span className="truncate">{p.responsibleName || '—'}</span>
+                          {totalCount > 0 && (
+                            <span className="font-semibold text-emerald-700 shrink-0">
+                              {doneCount}/{totalCount}
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
+            <div className={isFullWidthRemarks ? 'lg:col-span-12' : 'lg:col-span-9'}>
               {!activeProject ? (
                 <div className="bg-white rounded-2xl border border-slate-200 p-10 text-center text-xs text-slate-400">
                   Выбери проект слева или создай новый.
@@ -1980,36 +1923,44 @@ export function App() {
               ) : (
                 <div className="bg-white rounded-2xl border border-slate-200/90 shadow-xs p-5 space-y-5 text-xs">
                   <div className="flex flex-wrap items-start justify-between gap-3 border-b border-slate-100 pb-4">
-                    <div>
-                      <div className="flex items-center gap-2">
-                        <span className="text-lg font-extrabold text-indigo-700">
-                          #{activeProject.number}
-                        </span>
-                        <input
-                          type="text"
-                          value={activeProject.name}
-                          onChange={(e) => updateProjectField(activeProject, { name: e.target.value })}
-                          className="text-base font-bold text-slate-900 border-b border-transparent hover:border-slate-300 focus:border-indigo-500 focus:outline-none"
-                        />
-                      </div>
-                      <div className="text-slate-500 mt-1 flex flex-wrap items-center gap-3">
-                        <span>
-                          Заказчик / Архитектор:{' '}
+                    <div className="flex flex-wrap items-center gap-3">
+                      {isFullWidthRemarks && (
+                        <div className="flex items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() => setProjectSubTab('checklist')}
+                            className="px-3 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold"
+                          >
+                            {t(lang, 'backToProjectsList')}
+                          </button>
+                          <select
+                            value={activeProject.id}
+                            onChange={(e) => setSelectedProjectId(e.target.value)}
+                            className="px-2.5 py-1.5 bg-indigo-50 border border-indigo-200 rounded-xl font-bold text-indigo-800"
+                          >
+                            {projects.map((p) => (
+                              <option key={p.id} value={p.id}>
+                                #{p.number} — {p.name}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                      )}
+
+                      <div>
+                        <div className="flex items-center gap-2">
+                          <span className="text-lg font-extrabold text-indigo-700">
+                            #{activeProject.number}
+                          </span>
                           <input
                             type="text"
-                            value={activeProject.client}
+                            value={activeProject.name}
                             onChange={(e) =>
-                              updateProjectField(activeProject, { client: e.target.value })
+                              updateProjectField(activeProject, { name: e.target.value })
                             }
-                            placeholder="Указать..."
-                            className="border-b border-slate-200 px-1 text-slate-700 focus:outline-none"
+                            className="text-base font-bold text-slate-900 border-b border-transparent hover:border-slate-300 focus:border-indigo-500 focus:outline-none"
                           />
-                        </span>
-                        {activeProject.createdByName && (
-                          <span className="text-[11px] bg-slate-100 px-2 py-0.5 rounded-md">
-                            Создал: <b>{activeProject.createdByName}</b>
-                          </span>
-                        )}
+                        </div>
                       </div>
                     </div>
 
@@ -2023,149 +1974,150 @@ export function App() {
                         }}
                         className="text-rose-600 hover:bg-rose-50 px-2.5 py-1 rounded-xl font-semibold flex items-center gap-1"
                       >
-                        <Trash2 size={13} /> Удалить
+                        <Trash2 size={13} /> {t(lang, 'deleteBtn')}
                       </button>
                     )}
                   </div>
 
-                  {/* Шаблон параметров проекта */}
-                  <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-3 bg-slate-50/90 p-3.5 rounded-2xl border border-slate-200/80">
-                    <div>
-                      <label className="block text-[11px] font-semibold text-slate-500 mb-1">
-                        Стадия проекта
-                      </label>
-                      <select
-                        value={activeProject.stage}
-                        onChange={(e) =>
-                          updateProjectField(activeProject, {
-                            stage: e.target.value as ProjectStageCode,
-                          })
-                        }
-                        className="w-full px-2.5 py-1.5 bg-white border border-slate-300 rounded-xl font-bold text-slate-800"
-                      >
-                        {PROJECT_STAGES.map((st) => (
-                          <option key={st} value={st}>
-                            {st}
-                          </option>
-                        ))}
-                      </select>
-                    </div>
-
-                    <div>
-                      <label className="block text-[11px] font-semibold text-slate-500 mb-1">
-                        Среда и версия Revit
-                      </label>
-                      <div className="flex gap-1.5">
+                  {/* Шаблон параметров проекта (сворачивается в режиме полноэкранных замечаний) */}
+                  {!isFullWidthRemarks && (
+                    <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-3 bg-slate-50/90 p-3.5 rounded-2xl border border-slate-200/80">
+                      <div>
+                        <label className="block text-[11px] font-semibold text-slate-500 mb-1">
+                          Stage
+                        </label>
                         <select
-                          value={activeProject.cadEnv}
+                          value={activeProject.stage}
                           onChange={(e) =>
                             updateProjectField(activeProject, {
-                              cadEnv: e.target.value as ProjectCadEnv,
+                              stage: e.target.value as ProjectStageCode,
                             })
                           }
-                          className="flex-1 px-2 py-1.5 bg-white border border-slate-300 rounded-xl font-bold text-slate-800"
+                          className="w-full px-2.5 py-1.5 bg-white border border-slate-300 rounded-xl font-bold text-slate-800"
                         >
-                          {CAD_ENVS.map((env) => (
-                            <option key={env} value={env}>
-                              {env}
+                          {PROJECT_STAGES.map((st) => (
+                            <option key={st} value={st}>
+                              {st}
                             </option>
                           ))}
                         </select>
-                        {activeProject.cadEnv !== 'AutoCAD' && (
-                          <input
-                            type="text"
-                            list="revit-versions-list"
-                            value={activeProject.revitVersion || ''}
+                      </div>
+
+                      <div>
+                        <label className="block text-[11px] font-semibold text-slate-500 mb-1">
+                          CAD / Revit
+                        </label>
+                        <div className="flex gap-1.5">
+                          <select
+                            value={activeProject.cadEnv}
                             onChange={(e) =>
-                              updateProjectField(activeProject, { revitVersion: e.target.value })
+                              updateProjectField(activeProject, {
+                                cadEnv: e.target.value as ProjectCadEnv,
+                              })
                             }
-                            placeholder="Версия"
-                            className="w-24 px-2 py-1.5 bg-white border border-slate-300 rounded-xl font-bold text-center"
-                          />
-                        )}
+                            className="flex-1 px-2 py-1.5 bg-white border border-slate-300 rounded-xl font-bold text-slate-800"
+                          >
+                            {CAD_ENVS.map((env) => (
+                              <option key={env} value={env}>
+                                {env}
+                              </option>
+                            ))}
+                          </select>
+                          {activeProject.cadEnv !== 'AutoCAD' && (
+                            <input
+                              type="text"
+                              list="revit-versions-list"
+                              value={activeProject.revitVersion || ''}
+                              onChange={(e) =>
+                                updateProjectField(activeProject, { revitVersion: e.target.value })
+                              }
+                              className="w-24 px-2 py-1.5 bg-white border border-slate-300 rounded-xl font-bold text-center"
+                            />
+                          )}
+                        </div>
+                      </div>
+
+                      <div>
+                        <label className="block text-[11px] font-semibold text-slate-500 mb-1">
+                          {t(lang, 'statusCol')}
+                        </label>
+                        <select
+                          value={activeProject.status}
+                          onChange={(e) =>
+                            updateProjectField(activeProject, { status: e.target.value as any })
+                          }
+                          className="w-full px-2.5 py-1.5 bg-white border border-slate-300 rounded-xl font-semibold"
+                        >
+                          <option value="active">Active</option>
+                          <option value="hold">Hold</option>
+                          <option value="done">Done</option>
+                        </select>
+                      </div>
+
+                      <div>
+                        <label className="block text-[11px] font-semibold text-slate-500 mb-1">
+                          {t(lang, 'assigneeLabel')}
+                        </label>
+                        <select
+                          value={activeProject.responsibleUid}
+                          onChange={(e) => {
+                            const u = approvedUsers.find((usr) => usr.uid === e.target.value);
+                            updateProjectField(activeProject, {
+                              responsibleUid: u?.uid || '',
+                              responsibleName: u ? u.fullName || u.email : '',
+                            });
+                          }}
+                          className="w-full px-2.5 py-1.5 bg-white border border-slate-300 rounded-xl font-semibold"
+                        >
+                          <option value="">—</option>
+                          {approvedUsers.map((u) => (
+                            <option key={u.uid} value={u.uid}>
+                              {u.fullName || u.email}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+
+                      <div>
+                        <label className="block text-[11px] font-semibold text-slate-500 mb-1">
+                          Coordinator
+                        </label>
+                        <select
+                          value={activeProject.coordinatorUid}
+                          onChange={(e) => {
+                            const u = approvedUsers.find((usr) => usr.uid === e.target.value);
+                            updateProjectField(activeProject, {
+                              coordinatorUid: u?.uid || '',
+                              coordinatorName: u ? u.fullName || u.email : '',
+                            });
+                          }}
+                          className="w-full px-2.5 py-1.5 bg-white border border-slate-300 rounded-xl font-semibold"
+                        >
+                          <option value="">—</option>
+                          {approvedUsers.map((u) => (
+                            <option key={u.uid} value={u.uid}>
+                              {u.fullName || u.email}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+
+                      <div>
+                        <label className="block text-[11px] font-semibold text-slate-500 mb-1">
+                          Server / ACC Link
+                        </label>
+                        <input
+                          type="text"
+                          value={activeProject.folderPath || ''}
+                          onChange={(e) =>
+                            updateProjectField(activeProject, { folderPath: e.target.value })
+                          }
+                          placeholder="Z:\Projects\1772..."
+                          className="w-full px-2.5 py-1.5 bg-white border border-slate-300 rounded-xl font-mono text-[11px]"
+                        />
                       </div>
                     </div>
-
-                    <div>
-                      <label className="block text-[11px] font-semibold text-slate-500 mb-1">
-                        Статус проекта
-                      </label>
-                      <select
-                        value={activeProject.status}
-                        onChange={(e) =>
-                          updateProjectField(activeProject, { status: e.target.value as any })
-                        }
-                        className="w-full px-2.5 py-1.5 bg-white border border-slate-300 rounded-xl font-semibold"
-                      >
-                        <option value="active">В работе (Active)</option>
-                        <option value="hold">Пауза / Ожидание (Hold)</option>
-                        <option value="done">Завершён (Done)</option>
-                      </select>
-                    </div>
-
-                    <div>
-                      <label className="block text-[11px] font-semibold text-slate-500 mb-1">
-                        Ответственный инженер
-                      </label>
-                      <select
-                        value={activeProject.responsibleUid}
-                        onChange={(e) => {
-                          const u = approvedUsers.find((usr) => usr.uid === e.target.value);
-                          updateProjectField(activeProject, {
-                            responsibleUid: u?.uid || '',
-                            responsibleName: u ? u.fullName || u.email : '',
-                          });
-                        }}
-                        className="w-full px-2.5 py-1.5 bg-white border border-slate-300 rounded-xl font-semibold"
-                      >
-                        <option value="">— Не назначен —</option>
-                        {approvedUsers.map((u) => (
-                          <option key={u.uid} value={u.uid}>
-                            {u.fullName || u.email}
-                          </option>
-                        ))}
-                      </select>
-                    </div>
-
-                    <div>
-                      <label className="block text-[11px] font-semibold text-slate-500 mb-1">
-                        Координатор проекта
-                      </label>
-                      <select
-                        value={activeProject.coordinatorUid}
-                        onChange={(e) => {
-                          const u = approvedUsers.find((usr) => usr.uid === e.target.value);
-                          updateProjectField(activeProject, {
-                            coordinatorUid: u?.uid || '',
-                            coordinatorName: u ? u.fullName || u.email : '',
-                          });
-                        }}
-                        className="w-full px-2.5 py-1.5 bg-white border border-slate-300 rounded-xl font-semibold"
-                      >
-                        <option value="">— Не назначен —</option>
-                        {approvedUsers.map((u) => (
-                          <option key={u.uid} value={u.uid}>
-                            {u.fullName || u.email}
-                          </option>
-                        ))}
-                      </select>
-                    </div>
-
-                    <div>
-                      <label className="block text-[11px] font-semibold text-slate-500 mb-1">
-                        Папка на сервере / ACC Link
-                      </label>
-                      <input
-                        type="text"
-                        value={activeProject.folderPath || ''}
-                        onChange={(e) =>
-                          updateProjectField(activeProject, { folderPath: e.target.value })
-                        }
-                        placeholder="Z:\Projects\1772..."
-                        className="w-full px-2.5 py-1.5 bg-white border border-slate-300 rounded-xl font-mono text-[11px]"
-                      />
-                    </div>
-                  </div>
+                  )}
 
                   {/* Внутренние вкладки проекта */}
                   <div className="flex flex-wrap items-center gap-2 border-b border-slate-200 pb-2.5">
@@ -2178,7 +2130,7 @@ export function App() {
                           : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
                       }`}
                     >
-                      Чек-лист и вводные ({activeSectionsCount})
+                      {t(lang, 'checklistTab')} ({activeSectionsCount})
                     </button>
                     <button
                       type="button"
@@ -2190,7 +2142,7 @@ export function App() {
                       }`}
                     >
                       <MessageSquareWarning size={14} />
-                      Замечания по проекту ({(activeProject.remarks || []).length})
+                      {t(lang, 'remarksTab')} ({(activeProject.remarks || []).length})
                     </button>
                     <button
                       type="button"
@@ -2201,7 +2153,7 @@ export function App() {
                           : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
                       }`}
                     >
-                      Задачи по проекту ({activeProjectTasks.length})
+                      {t(lang, 'projectTasksTab')} ({activeProjectTasks.length})
                     </button>
                     <button
                       type="button"
@@ -2212,7 +2164,7 @@ export function App() {
                           : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
                       }`}
                     >
-                      Встречи по проекту ({activeProjectMeetings.length})
+                      {t(lang, 'projectMeetingsTab')} ({activeProjectMeetings.length})
                     </button>
                   </div>
 
@@ -2221,20 +2173,20 @@ export function App() {
                     <div className="space-y-4">
                       <div>
                         <label className="block font-bold text-slate-700 mb-1">
-                          Общая информация и вводные по проекту
+                          {t(lang, 'generalNotesLabel')}
                         </label>
                         <textarea
-                          rows={3}
+                          rows={2}
                           value={activeProject.generalNotes || ''}
                           onChange={(e) =>
                             updateProjectField(activeProject, { generalNotes: e.target.value })
                           }
-                          placeholder="Отметки, приямки, требования консультантов, ссылки на сервер..."
                           className="w-full p-2.5 border border-slate-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-indigo-500"
                         />
                       </div>
 
                       <ProjectChecklistTable
+                        lang={lang}
                         sections={activeProject.checklistSections || []}
                         actorName={actorLabel}
                         onChange={(nextSections, logMsg) =>
@@ -2248,37 +2200,30 @@ export function App() {
                     </div>
                   )}
 
-                  {/* Подвкладка 2: ЗАМЕЧАНИЯ ПО ПРОЕКТУ (ТАБЛИЧНАЯ ФОРМА) */}
+                  {/* Подвкладка 2: ЗАМЕЧАНИЯ ПО ПРОЕКТУ (НА ВСЮ ШИРИНУ ЭКРАНА) */}
                   {projectSubTab === 'remarks' && (
                     <div className="space-y-2">
-                      <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500 px-1">
-                        <span>
-                          Новая строка добавляется прямо в первой строке таблицы (нажмите <b>+ Добавить</b> или <b>Enter</b>). Вставка скриншотов в любую строку — <b>Ctrl+V</b>.
-                        </span>
-                      </div>
-
                       <div className="overflow-x-auto border border-slate-200 rounded-2xl">
                         <table className="w-full text-left border-collapse text-xs">
                           <thead>
                             <tr className="bg-slate-900 text-white text-[10px] uppercase">
-                              <th className="p-2.5 border-r border-slate-700 text-center w-12">№</th>
-                              <th className="p-2.5 border-r border-slate-700 min-w-[145px]">Кто добавил</th>
-                              <th className="p-2.5 border-r border-slate-700 w-28">Дата</th>
-                              <th className="p-2.5 border-r border-slate-700 w-28">Ревизия</th>
-                              <th className="p-2.5 border-r border-slate-700 min-w-[155px]">К кому</th>
-                              <th className="p-2.5 border-r border-slate-700 min-w-[230px]">Описание замечания</th>
-                              <th className="p-2.5 border-r border-slate-700 min-w-[140px]">Скриншот</th>
+                              <th className="p-2.5 border-r border-slate-700 text-center w-10">№</th>
+                              <th className="p-2.5 border-r border-slate-700 min-w-[140px]">Кто добавил</th>
+                              <th className="p-2.5 border-r border-slate-700 w-24">Дата</th>
+                              <th className="p-2.5 border-r border-slate-700 w-24">Ревизия</th>
+                              <th className="p-2.5 border-r border-slate-700 min-w-[150px]">К кому</th>
+                              <th className="p-2.5 border-r border-slate-700 min-w-[240px]">Описание замечания</th>
+                              <th className="p-2.5 border-r border-slate-700 min-w-[130px]">Скриншот</th>
                               <th className="p-2.5 border-r border-slate-700 min-w-[140px]">Примечание</th>
                               <th className="p-2.5 border-r border-slate-700 w-36">Статус</th>
-                              <th className="p-2.5 border-r border-slate-700 w-28">Дата отправки</th>
+                              <th className="p-2.5 border-r border-slate-700 w-24">Дата отпр.</th>
                               <th className="p-2.5 border-r border-slate-700 min-w-[180px]">Ответ</th>
-                              <th className="p-2.5 border-r border-slate-700 w-28">Дата ответа</th>
-                              <th className="p-2.5 border-r border-slate-700 min-w-[140px]">Скриншот ответа</th>
-                              <th className="p-2.5 text-center w-10">×</th>
+                              <th className="p-2.5 border-r border-slate-700 w-24">Дата отв.</th>
+                              <th className="p-2.5 border-r border-slate-700 min-w-[130px]">Скрин отв.</th>
+                              <th className="p-2.5 text-center w-9">×</th>
                             </tr>
                           </thead>
                           <tbody className="divide-y divide-slate-200">
-                            {/* ПЕРВАЯ СТРОКА: ТАБЛИЧНАЯ ФОРМА ДОБАВЛЕНИЯ НОВОГО ЗАМЕЧАНИЯ */}
                             <tr
                               onPaste={(e) =>
                                 handlePasteImages(e, (urls) =>
@@ -2346,7 +2291,6 @@ export function App() {
                                   <button
                                     type="button"
                                     onClick={() => setNewRemPickerOpen((v) => !v)}
-                                    title="Выбрать консультанта"
                                     className="px-1.5 py-0.5 rounded-md bg-white border border-indigo-300 text-indigo-700 font-bold text-[10px] hover:bg-indigo-100"
                                   >
                                     +
@@ -2427,10 +2371,7 @@ export function App() {
                                       </button>
                                     </div>
                                   ))}
-                                  <label
-                                    title="Прикрепить или Ctrl+V"
-                                    className="cursor-pointer w-7 h-7 rounded-lg bg-white border border-dashed border-indigo-300 flex items-center justify-center text-indigo-600 hover:bg-indigo-100"
-                                  >
+                                  <label className="cursor-pointer w-7 h-7 rounded-lg bg-white border border-dashed border-indigo-300 flex items-center justify-center text-indigo-600 hover:bg-indigo-100">
                                     <Plus size={13} />
                                     <input
                                       type="file"
@@ -2466,347 +2407,328 @@ export function App() {
                                     disabled={!remDescription.trim()}
                                     className="bg-rose-600 hover:bg-rose-700 disabled:opacity-40 text-white px-3.5 py-1.5 rounded-xl font-bold whitespace-nowrap shadow-2xs"
                                   >
-                                    + Добавить замечание
+                                    + Добавить
                                   </button>
                                 </div>
                               </td>
                             </tr>
 
-                            {/* СПИСОК ЗАМЕЧАНИЙ ПО ПРОЕКТУ */}
-                            {(activeProject.remarks || []).length === 0 ? (
-                              <tr>
-                                <td colSpan={14} className="p-8 text-center text-slate-400">
-                                  Замечаний по этому проекту пока нет. Заполните первую строку выше.
+                            {(activeProject.remarks || []).map((rem, idx) => (
+                              <tr key={rem.id} className="align-top hover:bg-slate-50">
+                                <td className="p-2 border-r border-slate-100 text-center font-extrabold text-slate-800">
+                                  {idx + 1}
                                 </td>
-                              </tr>
-                            ) : (
-                              (activeProject.remarks || []).map((rem, idx) => (
-                                <tr key={rem.id} className="align-top hover:bg-slate-50">
-                                  <td className="p-2 border-r border-slate-100 text-center font-extrabold text-slate-800">
-                                    {idx + 1}
-                                  </td>
 
-                                  <td className="p-2 border-r border-slate-100">
-                                    <input
-                                      type="text"
-                                      value={rem.authorName}
-                                      onChange={(e) =>
-                                        updateProjectRemark(rem.id, { authorName: e.target.value })
-                                      }
-                                      className="w-full px-1.5 py-1 bg-transparent border border-transparent hover:border-slate-300 focus:bg-white rounded font-semibold text-slate-800"
-                                    />
-                                  </td>
+                                <td className="p-2 border-r border-slate-100">
+                                  <input
+                                    type="text"
+                                    value={rem.authorName}
+                                    onChange={(e) =>
+                                      updateProjectRemark(rem.id, { authorName: e.target.value })
+                                    }
+                                    className="w-full px-1.5 py-1 bg-transparent border border-transparent hover:border-slate-300 focus:bg-white rounded font-semibold text-slate-800"
+                                  />
+                                </td>
 
-                                  <td className="p-2 border-r border-slate-100">
-                                    <input
-                                      type="text"
-                                      value={rem.createdDate}
-                                      onChange={(e) =>
-                                        updateProjectRemark(rem.id, { createdDate: e.target.value })
-                                      }
-                                      className="w-full px-1.5 py-1 bg-transparent border border-transparent hover:border-slate-300 focus:bg-white rounded font-mono text-slate-700"
-                                    />
-                                  </td>
+                                <td className="p-2 border-r border-slate-100">
+                                  <input
+                                    type="text"
+                                    value={rem.createdDate}
+                                    onChange={(e) =>
+                                      updateProjectRemark(rem.id, { createdDate: e.target.value })
+                                    }
+                                    className="w-full px-1.5 py-1 bg-transparent border border-transparent hover:border-slate-300 focus:bg-white rounded font-mono text-slate-700"
+                                  />
+                                </td>
 
-                                  <td className="p-2 border-r border-slate-100">
-                                    <input
-                                      type="text"
-                                      value={rem.fileRevision}
-                                      onChange={(e) =>
-                                        updateProjectRemark(rem.id, { fileRevision: e.target.value })
-                                      }
-                                      placeholder="Rev..."
-                                      className="w-full px-1.5 py-1 bg-transparent border border-transparent hover:border-slate-300 focus:bg-white rounded"
-                                    />
-                                  </td>
+                                <td className="p-2 border-r border-slate-100">
+                                  <input
+                                    type="text"
+                                    value={rem.fileRevision}
+                                    onChange={(e) =>
+                                      updateProjectRemark(rem.id, { fileRevision: e.target.value })
+                                    }
+                                    className="w-full px-1.5 py-1 bg-transparent border border-transparent hover:border-slate-300 focus:bg-white rounded"
+                                  />
+                                </td>
 
-                                  <td className="p-2 border-r border-slate-100">
-                                    <div className="flex flex-wrap items-center gap-1">
-                                      {(rem.consultants || []).map((c) => (
-                                        <span
-                                          key={c}
-                                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-indigo-600 text-white text-[10px] font-bold"
-                                        >
-                                          {c}
-                                          <button
-                                            type="button"
-                                            onClick={() =>
-                                              updateProjectRemark(rem.id, {
-                                                consultants: (rem.consultants || []).filter(
-                                                  (item) => item !== c
-                                                ),
-                                              })
-                                            }
-                                            title="Убрать"
-                                            className="hover:text-rose-200"
-                                          >
-                                            ×
-                                          </button>
-                                        </span>
-                                      ))}
-                                      <button
-                                        type="button"
-                                        onClick={() =>
-                                          setEditingRemPickerId((prev) =>
-                                            prev === rem.id ? null : rem.id
-                                          )
-                                        }
-                                        title="Добавить / изменить адресата"
-                                        className="px-1.5 py-0.5 rounded-md bg-slate-100 hover:bg-indigo-100 text-slate-600 hover:text-indigo-700 font-bold text-[10px]"
+                                <td className="p-2 border-r border-slate-100">
+                                  <div className="flex flex-wrap items-center gap-1">
+                                    {(rem.consultants || []).map((c) => (
+                                      <span
+                                        key={c}
+                                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-indigo-600 text-white text-[10px] font-bold"
                                       >
-                                        +
-                                      </button>
-                                    </div>
-
-                                    {editingRemPickerId === rem.id && (
-                                      <div className="mt-1.5 p-1.5 bg-white border border-slate-300 rounded-xl shadow-lg flex flex-wrap gap-1">
-                                        {REMARK_CONSULTANTS.map((c) => {
-                                          const selected = (rem.consultants || []).includes(c);
-                                          return (
-                                            <button
-                                              key={c}
-                                              type="button"
-                                              onClick={() => {
-                                                const next = selected
-                                                  ? (rem.consultants || []).filter(
-                                                      (item) => item !== c
-                                                    )
-                                                  : [...(rem.consultants || []), c];
-                                                updateProjectRemark(rem.id, { consultants: next });
-                                              }}
-                                              className={`px-1.5 py-0.5 rounded text-[10px] font-bold border ${
-                                                selected
-                                                  ? 'bg-indigo-600 text-white border-indigo-600'
-                                                  : 'bg-slate-50 text-slate-700 border-slate-200 hover:border-indigo-400'
-                                              }`}
-                                            >
-                                              {c}
-                                            </button>
-                                          );
-                                        })}
+                                        {c}
                                         <button
                                           type="button"
-                                          onClick={() => setEditingRemPickerId(null)}
-                                          className="ml-auto px-1.5 py-0.5 text-[10px] text-slate-500 hover:text-slate-800"
+                                          onClick={() =>
+                                            updateProjectRemark(rem.id, {
+                                              consultants: (rem.consultants || []).filter(
+                                                (item) => item !== c
+                                              ),
+                                            })
+                                          }
+                                          className="hover:text-rose-200"
                                         >
-                                          OK
+                                          ×
                                         </button>
-                                      </div>
-                                    )}
-                                  </td>
-
-                                  <td className="p-2 border-r border-slate-100">
-                                    <AutoResizeTextarea
-                                      value={rem.description || ''}
-                                      onChange={(e) =>
-                                        updateProjectRemark(rem.id, { description: e.target.value })
-                                      }
-                                      className="w-full p-1.5 bg-transparent border border-transparent hover:border-slate-300 focus:bg-white rounded whitespace-pre-wrap"
-                                    />
-                                  </td>
-
-                                  <td
-                                    onPaste={(e) =>
-                                      handlePasteImages(e, (urls) =>
-                                        updateProjectRemark(rem.id, {
-                                          screenshots: [...(rem.screenshots || []), ...urls],
-                                        })
-                                      )
-                                    }
-                                    className="p-2 border-r border-slate-100"
-                                  >
-                                    <div className="flex flex-wrap items-center gap-1">
-                                      {(rem.screenshots || []).map((img, i) => (
-                                        <div key={i} className="relative group">
-                                          <img
-                                            src={img}
-                                            onClick={() => setPreviewImage(img)}
-                                            alt="rem"
-                                            className="w-12 h-10 object-cover rounded border border-slate-300 cursor-zoom-in"
-                                          />
-                                          <button
-                                            type="button"
-                                            onClick={() =>
-                                              updateProjectRemark(rem.id, {
-                                                screenshots: rem.screenshots.filter(
-                                                  (_, k) => k !== i
-                                                ),
-                                              })
-                                            }
-                                            className="absolute -top-1 -right-1 bg-rose-600 text-white rounded-full p-0.5 opacity-0 group-hover:opacity-100"
-                                          >
-                                            <X size={8} />
-                                          </button>
-                                        </div>
-                                      ))}
-                                      <label
-                                        title="Добавить скриншоты или Ctrl+V"
-                                        className="cursor-pointer w-7 h-7 rounded border border-dashed border-slate-300 flex items-center justify-center text-slate-400 hover:text-indigo-600"
-                                      >
-                                        <Plus size={12} />
-                                        <input
-                                          type="file"
-                                          accept="image/*"
-                                          multiple
-                                          className="hidden"
-                                          onChange={async (e) => {
-                                            const urls = await compressFilesList(e.target.files);
-                                            updateProjectRemark(rem.id, {
-                                              screenshots: [...(rem.screenshots || []), ...urls],
-                                            });
-                                          }}
-                                        />
-                                      </label>
-                                    </div>
-                                  </td>
-
-                                  <td className="p-2 border-r border-slate-100">
-                                    <AutoResizeTextarea
-                                      value={rem.note || ''}
-                                      onChange={(e) =>
-                                        updateProjectRemark(rem.id, { note: e.target.value })
-                                      }
-                                      className="w-full p-1.5 bg-transparent border border-transparent hover:border-slate-300 focus:bg-white rounded text-slate-600 whitespace-pre-wrap"
-                                    />
-                                  </td>
-
-                                  <td className="p-2 border-r border-slate-100">
-                                    <select
-                                      value={rem.status}
-                                      onChange={(e) => {
-                                        const st = e.target.value as ProjectRemarkStatus;
-                                        updateProjectRemark(rem.id, {
-                                          status: st,
-                                          sentDate:
-                                            st === 'Отправлен' && !rem.sentDate
-                                              ? todayFormatted()
-                                              : rem.sentDate,
-                                        });
-                                      }}
-                                      className={`w-full px-2 py-1 rounded-lg border font-bold text-[11px] ${remarkStatusBadgeClass(
-                                        rem.status
-                                      )}`}
-                                    >
-                                      {REMARK_STATUSES.map((st) => (
-                                        <option
-                                          key={st}
-                                          value={st}
-                                          className="bg-white text-slate-900"
-                                        >
-                                          {st}
-                                        </option>
-                                      ))}
-                                    </select>
-                                  </td>
-
-                                  <td className="p-2 border-r border-slate-100">
-                                    <input
-                                      type="text"
-                                      value={rem.sentDate}
-                                      onChange={(e) =>
-                                        updateProjectRemark(rem.id, { sentDate: e.target.value })
-                                      }
-                                      placeholder="дд/мм/гггг"
-                                      className="w-full px-1.5 py-1 bg-transparent border border-transparent hover:border-slate-300 focus:bg-white rounded font-mono"
-                                    />
-                                  </td>
-
-                                  <td className="p-2 border-r border-slate-100">
-                                    <AutoResizeTextarea
-                                      value={rem.replyText || ''}
-                                      onChange={(e) =>
-                                        updateProjectRemark(rem.id, { replyText: e.target.value })
-                                      }
-                                      placeholder="Текст ответа..."
-                                      className="w-full p-1.5 bg-transparent border border-transparent hover:border-slate-300 focus:bg-white rounded whitespace-pre-wrap"
-                                    />
-                                  </td>
-
-                                  <td className="p-2 border-r border-slate-100">
-                                    <input
-                                      type="text"
-                                      value={rem.replyDate}
-                                      onChange={(e) =>
-                                        updateProjectRemark(rem.id, { replyDate: e.target.value })
-                                      }
-                                      placeholder="дд/мм/гггг"
-                                      className="w-full px-1.5 py-1 bg-transparent border border-transparent hover:border-slate-300 focus:bg-white rounded font-mono"
-                                    />
-                                  </td>
-
-                                  <td
-                                    onPaste={(e) =>
-                                      handlePasteImages(e, (urls) =>
-                                        updateProjectRemark(rem.id, {
-                                          replyScreenshots: [
-                                            ...(rem.replyScreenshots || []),
-                                            ...urls,
-                                          ],
-                                        })
-                                      )
-                                    }
-                                    className="p-2 border-r border-slate-100"
-                                  >
-                                    <div className="flex flex-wrap items-center gap-1">
-                                      {(rem.replyScreenshots || []).map((img, i) => (
-                                        <div key={i} className="relative group">
-                                          <img
-                                            src={img}
-                                            onClick={() => setPreviewImage(img)}
-                                            alt="reply"
-                                            className="w-12 h-10 object-cover rounded border border-slate-300 cursor-zoom-in"
-                                          />
-                                          <button
-                                            type="button"
-                                            onClick={() =>
-                                              updateProjectRemark(rem.id, {
-                                                replyScreenshots: rem.replyScreenshots.filter(
-                                                  (_, k) => k !== i
-                                                ),
-                                              })
-                                            }
-                                            className="absolute -top-1 -right-1 bg-rose-600 text-white rounded-full p-0.5 opacity-0 group-hover:opacity-100"
-                                          >
-                                            <X size={8} />
-                                          </button>
-                                        </div>
-                                      ))}
-                                      <label
-                                        title="Добавить скриншот ответа или Ctrl+V"
-                                        className="cursor-pointer w-7 h-7 rounded border border-dashed border-slate-300 flex items-center justify-center text-slate-400 hover:text-indigo-600"
-                                      >
-                                        <Plus size={12} />
-                                        <input
-                                          type="file"
-                                          accept="image/*"
-                                          multiple
-                                          className="hidden"
-                                          onChange={async (e) => {
-                                            const urls = await compressFilesList(e.target.files);
-                                            updateProjectRemark(rem.id, {
-                                              replyScreenshots: [
-                                                ...(rem.replyScreenshots || []),
-                                                ...urls,
-                                              ],
-                                            });
-                                          }}
-                                        />
-                                      </label>
-                                    </div>
-                                  </td>
-
-                                  <td className="p-2 text-center">
+                                      </span>
+                                    ))}
                                     <button
                                       type="button"
-                                      onClick={() => deleteProjectRemark(rem.id)}
-                                      className="text-slate-400 hover:text-rose-600"
+                                      onClick={() =>
+                                        setEditingRemPickerId((prev) =>
+                                          prev === rem.id ? null : rem.id
+                                        )
+                                      }
+                                      className="px-1.5 py-0.5 rounded-md bg-slate-100 hover:bg-indigo-100 text-slate-600 hover:text-indigo-700 font-bold text-[10px]"
                                     >
-                                      <Trash2 size={13} />
+                                      +
                                     </button>
-                                  </td>
-                                </tr>
-                              ))
-                            )}
+                                  </div>
+
+                                  {editingRemPickerId === rem.id && (
+                                    <div className="mt-1.5 p-1.5 bg-white border border-slate-300 rounded-xl shadow-lg flex flex-wrap gap-1">
+                                      {REMARK_CONSULTANTS.map((c) => {
+                                        const selected = (rem.consultants || []).includes(c);
+                                        return (
+                                          <button
+                                            key={c}
+                                            type="button"
+                                            onClick={() => {
+                                              const next = selected
+                                                ? (rem.consultants || []).filter(
+                                                    (item) => item !== c
+                                                  )
+                                                : [...(rem.consultants || []), c];
+                                              updateProjectRemark(rem.id, { consultants: next });
+                                            }}
+                                            className={`px-1.5 py-0.5 rounded text-[10px] font-bold border ${
+                                              selected
+                                                ? 'bg-indigo-600 text-white border-indigo-600'
+                                                : 'bg-slate-50 text-slate-700 border-slate-200 hover:border-indigo-400'
+                                            }`}
+                                          >
+                                            {c}
+                                          </button>
+                                        );
+                                      })}
+                                      <button
+                                        type="button"
+                                        onClick={() => setEditingRemPickerId(null)}
+                                        className="ml-auto px-1.5 py-0.5 text-[10px] text-slate-500 hover:text-slate-800"
+                                      >
+                                        OK
+                                      </button>
+                                    </div>
+                                  )}
+                                </td>
+
+                                <td className="p-2 border-r border-slate-100">
+                                  <AutoResizeTextarea
+                                    value={rem.description || ''}
+                                    onChange={(e) =>
+                                      updateProjectRemark(rem.id, { description: e.target.value })
+                                    }
+                                    className="w-full p-1.5 bg-transparent border border-transparent hover:border-slate-300 focus:bg-white rounded whitespace-pre-wrap"
+                                  />
+                                </td>
+
+                                <td
+                                  onPaste={(e) =>
+                                    handlePasteImages(e, (urls) =>
+                                      updateProjectRemark(rem.id, {
+                                        screenshots: [...(rem.screenshots || []), ...urls],
+                                      })
+                                    )
+                                  }
+                                  className="p-2 border-r border-slate-100"
+                                >
+                                  <div className="flex flex-wrap items-center gap-1">
+                                    {(rem.screenshots || []).map((img, i) => (
+                                      <div key={i} className="relative group">
+                                        <img
+                                          src={img}
+                                          onClick={() => setPreviewImage(img)}
+                                          alt="rem"
+                                          className="w-12 h-10 object-cover rounded border border-slate-300 cursor-zoom-in"
+                                        />
+                                        <button
+                                          type="button"
+                                          onClick={() =>
+                                            updateProjectRemark(rem.id, {
+                                              screenshots: rem.screenshots.filter(
+                                                (_, k) => k !== i
+                                              ),
+                                            })
+                                          }
+                                          className="absolute -top-1 -right-1 bg-rose-600 text-white rounded-full p-0.5 opacity-0 group-hover:opacity-100"
+                                        >
+                                          <X size={8} />
+                                        </button>
+                                      </div>
+                                    ))}
+                                    <label className="cursor-pointer w-7 h-7 rounded border border-dashed border-slate-300 flex items-center justify-center text-slate-400 hover:text-indigo-600">
+                                      <Plus size={12} />
+                                      <input
+                                        type="file"
+                                        accept="image/*"
+                                        multiple
+                                        className="hidden"
+                                        onChange={async (e) => {
+                                          const urls = await compressFilesList(e.target.files);
+                                          updateProjectRemark(rem.id, {
+                                            screenshots: [...(rem.screenshots || []), ...urls],
+                                          });
+                                        }}
+                                      />
+                                    </label>
+                                  </div>
+                                </td>
+
+                                <td className="p-2 border-r border-slate-100">
+                                  <AutoResizeTextarea
+                                    value={rem.note || ''}
+                                    onChange={(e) =>
+                                      updateProjectRemark(rem.id, { note: e.target.value })
+                                    }
+                                    className="w-full p-1.5 bg-transparent border border-transparent hover:border-slate-300 focus:bg-white rounded text-slate-600 whitespace-pre-wrap"
+                                  />
+                                </td>
+
+                                <td className="p-2 border-r border-slate-100">
+                                  <select
+                                    value={rem.status}
+                                    onChange={(e) => {
+                                      const st = e.target.value as ProjectRemarkStatus;
+                                      updateProjectRemark(rem.id, {
+                                        status: st,
+                                        sentDate:
+                                          st === 'Отправлен' && !rem.sentDate
+                                            ? todayFormatted()
+                                            : rem.sentDate,
+                                      });
+                                    }}
+                                    className={`w-full px-2 py-1 rounded-lg border font-bold text-[11px] ${remarkStatusBadgeClass(
+                                      rem.status
+                                    )}`}
+                                  >
+                                    {REMARK_STATUSES.map((st) => (
+                                      <option
+                                        key={st}
+                                        value={st}
+                                        className="bg-white text-slate-900"
+                                      >
+                                        {st}
+                                      </option>
+                                    ))}
+                                  </select>
+                                </td>
+
+                                <td className="p-2 border-r border-slate-100">
+                                  <input
+                                    type="text"
+                                    value={rem.sentDate}
+                                    onChange={(e) =>
+                                      updateProjectRemark(rem.id, { sentDate: e.target.value })
+                                    }
+                                    placeholder="dd/mm/yyyy"
+                                    className="w-full px-1.5 py-1 bg-transparent border border-transparent hover:border-slate-300 focus:bg-white rounded font-mono"
+                                  />
+                                </td>
+
+                                <td className="p-2 border-r border-slate-100">
+                                  <AutoResizeTextarea
+                                    value={rem.replyText || ''}
+                                    onChange={(e) =>
+                                      updateProjectRemark(rem.id, { replyText: e.target.value })
+                                    }
+                                    className="w-full p-1.5 bg-transparent border border-transparent hover:border-slate-300 focus:bg-white rounded whitespace-pre-wrap"
+                                  />
+                                </td>
+
+                                <td className="p-2 border-r border-slate-100">
+                                  <input
+                                    type="text"
+                                    value={rem.replyDate}
+                                    onChange={(e) =>
+                                      updateProjectRemark(rem.id, { replyDate: e.target.value })
+                                    }
+                                    placeholder="dd/mm/yyyy"
+                                    className="w-full px-1.5 py-1 bg-transparent border border-transparent hover:border-slate-300 focus:bg-white rounded font-mono"
+                                  />
+                                </td>
+
+                                <td
+                                  onPaste={(e) =>
+                                    handlePasteImages(e, (urls) =>
+                                      updateProjectRemark(rem.id, {
+                                        replyScreenshots: [
+                                          ...(rem.replyScreenshots || []),
+                                          ...urls,
+                                        ],
+                                      })
+                                    )
+                                  }
+                                  className="p-2 border-r border-slate-100"
+                                >
+                                  <div className="flex flex-wrap items-center gap-1">
+                                    {(rem.replyScreenshots || []).map((img, i) => (
+                                      <div key={i} className="relative group">
+                                        <img
+                                          src={img}
+                                          onClick={() => setPreviewImage(img)}
+                                          alt="reply"
+                                          className="w-12 h-10 object-cover rounded border border-slate-300 cursor-zoom-in"
+                                        />
+                                        <button
+                                          type="button"
+                                          onClick={() =>
+                                            updateProjectRemark(rem.id, {
+                                              replyScreenshots: rem.replyScreenshots.filter(
+                                                (_, k) => k !== i
+                                              ),
+                                            })
+                                          }
+                                          className="absolute -top-1 -right-1 bg-rose-600 text-white rounded-full p-0.5 opacity-0 group-hover:opacity-100"
+                                        >
+                                          <X size={8} />
+                                        </button>
+                                      </div>
+                                    ))}
+                                    <label className="cursor-pointer w-7 h-7 rounded border border-dashed border-slate-300 flex items-center justify-center text-slate-400 hover:text-indigo-600">
+                                      <Plus size={12} />
+                                      <input
+                                        type="file"
+                                        accept="image/*"
+                                        multiple
+                                        className="hidden"
+                                        onChange={async (e) => {
+                                          const urls = await compressFilesList(e.target.files);
+                                          updateProjectRemark(rem.id, {
+                                            replyScreenshots: [
+                                              ...(rem.replyScreenshots || []),
+                                              ...urls,
+                                            ],
+                                          });
+                                        }}
+                                      />
+                                    </label>
+                                  </div>
+                                </td>
+
+                                <td className="p-2 text-center">
+                                  <button
+                                    type="button"
+                                    onClick={() => deleteProjectRemark(rem.id)}
+                                    className="text-slate-400 hover:text-rose-600"
+                                  >
+                                    <Trash2 size={13} />
+                                  </button>
+                                </td>
+                              </tr>
+                            ))}
                           </tbody>
                         </table>
                       </div>
@@ -2818,54 +2740,40 @@ export function App() {
                     <div className="space-y-3">
                       <div className="flex items-center justify-between">
                         <span className="font-bold text-slate-800">
-                          Все задачи по проекту #{activeProject.number}
+                          {t(lang, 'projectTasksTab')} #{activeProject.number}
                         </span>
                         <button
                           type="button"
                           onClick={() => setActiveTab('tasks')}
                           className="bg-indigo-600 text-white px-3 py-1.5 rounded-xl font-bold"
                         >
-                          Перейти в задачи →
+                          {t(lang, 'tabTasks')} →
                         </button>
                       </div>
-                      {activeProjectTasks.length === 0 ? (
-                        <div className="p-6 text-center text-slate-400 border border-slate-200 rounded-xl">
-                          Задач по этому проекту пока нет.
-                        </div>
-                      ) : (
-                        <div className="divide-y divide-slate-100 border border-slate-200 rounded-2xl overflow-hidden">
-                          {activeProjectTasks.map((tk) => (
-                            <div
-                              key={tk.id}
-                              onClick={() => {
-                                setSelectedTaskId(tk.id);
-                                setActiveTab('tasks');
-                              }}
-                              className="p-3 bg-white hover:bg-indigo-50/50 cursor-pointer flex items-center justify-between gap-2"
-                            >
-                              <div>
-                                <div className="font-bold text-slate-900">
-                                  [P{tk.priority}] {tk.title}
-                                </div>
-                                <div className="text-[11px] text-slate-500 mt-0.5">
-                                  Исп: {tk.assigneeName} • Создал: {tk.createdByName || '—'}
-                                </div>
+                      <div className="divide-y divide-slate-100 border border-slate-200 rounded-2xl overflow-hidden">
+                        {activeProjectTasks.map((tk) => (
+                          <div
+                            key={tk.id}
+                            onClick={() => {
+                              setSelectedTaskId(tk.id);
+                              setActiveTab('tasks');
+                            }}
+                            className="p-3 bg-white hover:bg-indigo-50/50 cursor-pointer flex items-center justify-between gap-2"
+                          >
+                            <div>
+                              <div className="font-bold text-slate-900">
+                                [P{tk.priority}] {tk.title}
                               </div>
-                              <span
-                                className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
-                                  tk.status === 'Done' ||
-                                  tk.status === 'Done (C)' ||
-                                  tk.status === 'выполнено'
-                                    ? 'bg-emerald-100 text-emerald-800'
-                                    : 'bg-amber-100 text-amber-800'
-                                }`}
-                              >
-                                {tk.status}
-                              </span>
+                              <div className="text-[11px] text-slate-500 mt-0.5">
+                                {tk.assigneeName}
+                              </div>
                             </div>
-                          ))}
-                        </div>
-                      )}
+                            <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-slate-100 text-slate-800">
+                              {tk.status || '—'}
+                            </span>
+                          </div>
+                        ))}
+                      </div>
                     </div>
                   )}
 
@@ -2881,9 +2789,6 @@ export function App() {
                         }
                         className="bg-slate-50 p-3 rounded-2xl border border-slate-200 space-y-2"
                       >
-                        <div className="font-bold text-slate-800">
-                          Добавить запись встречи по #{activeProject.number} (Ctrl+V для фото)
-                        </div>
                         <div className="grid grid-cols-1 sm:grid-cols-5 gap-2 items-start">
                           <input
                             type="text"
@@ -2895,21 +2800,19 @@ export function App() {
                             type="text"
                             value={mTitle}
                             onChange={(e) => setMTitle(e.target.value)}
-                            placeholder="Краткое описание"
                             className="px-2.5 py-1.5 bg-white border border-slate-300 rounded-xl"
                           />
                           <AutoResizeTextarea
                             required
                             value={mDecisions}
                             onChange={(e) => setMDecisions(e.target.value)}
-                            placeholder="Что надо исправить..."
                             className="sm:col-span-2 px-2.5 py-1.5 bg-white border border-slate-300 rounded-xl min-h-[34px]"
                           />
                           <button
                             type="submit"
                             className="bg-indigo-600 text-white rounded-xl font-bold py-1.5"
                           >
-                            + Добавить
+                            {t(lang, 'addToTableBtn')}
                           </button>
                         </div>
                       </form>
@@ -2918,109 +2821,110 @@ export function App() {
                         <table className="w-full text-left border-collapse text-xs">
                           <thead>
                             <tr className="bg-slate-900 text-white text-[10px] uppercase">
-                              <th className="p-2 border-r border-slate-700 w-24">Дата</th>
-                              <th className="p-2 border-r border-slate-700 min-w-[140px]">Описание</th>
-                              <th className="p-2 border-r border-slate-700 min-w-[230px]">Что надо исправить</th>
-                              <th className="p-2 border-r border-slate-700 min-w-[170px]">Скриншоты</th>
-                              <th className="p-2 border-r border-slate-700 w-36">Статус</th>
-                              <th className="p-2 border-r border-slate-700 min-w-[160px]">Комментарии</th>
-                              <th className="p-2 min-w-[120px]">Добавил / Дата</th>
+                              <th className="p-2 border-r border-slate-700 w-24">{t(lang, 'dateCol')}</th>
+                              <th className="p-2 border-r border-slate-700 min-w-[140px]">
+                                {t(lang, 'shortDescCol')}
+                              </th>
+                              <th className="p-2 border-r border-slate-700 min-w-[230px]">
+                                {t(lang, 'whatToFixCol')}
+                              </th>
+                              <th className="p-2 border-r border-slate-700 min-w-[170px]">
+                                {t(lang, 'imagesCol')}
+                              </th>
+                              <th className="p-2 border-r border-slate-700 w-36">{t(lang, 'statusCol')}</th>
+                              <th className="p-2 border-r border-slate-700 min-w-[160px]">
+                                {t(lang, 'commentsCol')}
+                              </th>
+                              <th className="p-2 min-w-[120px]">{t(lang, 'addedByCol')}</th>
                             </tr>
                           </thead>
                           <tbody className="divide-y divide-slate-200">
-                            {activeProjectMeetings.length === 0 ? (
-                              <tr>
-                                <td colSpan={7} className="p-6 text-center text-slate-400">
-                                  Записей встреч по этому проекту пока нет.
-                                </td>
-                              </tr>
-                            ) : (
-                              activeProjectMeetings.map((m) => {
-                                const st = normalizeMeetingStatus(m);
-                                return (
-                                  <tr
-                                    key={m.id}
-                                    onPaste={(e) =>
-                                      handlePasteImages(e, (urls) =>
+                            {activeProjectMeetings.map((m) => {
+                              const st = normalizeMeetingStatus(m);
+                              return (
+                                <tr
+                                  key={m.id}
+                                  onPaste={(e) =>
+                                    handlePasteImages(e, (urls) =>
+                                      updateMeetingField(m, {
+                                        screenshots: [...(m.screenshots || []), ...urls],
+                                      })
+                                    )
+                                  }
+                                  className="align-top hover:bg-slate-50"
+                                >
+                                  <td className="p-2 border-r border-slate-100 font-mono text-slate-600">
+                                    {m.date}
+                                  </td>
+                                  <td className="p-2 border-r border-slate-100 font-semibold text-slate-800">
+                                    {m.title}
+                                  </td>
+                                  <td className="p-2 border-r border-slate-100 text-slate-800 whitespace-pre-wrap">
+                                    {m.decisions}
+                                  </td>
+                                  <td className="p-2 border-r border-slate-100">
+                                    <div className="flex flex-wrap items-center gap-1.5">
+                                      {(m.screenshots || []).map((img, i) => (
+                                        <img
+                                          key={i}
+                                          src={img}
+                                          onClick={() => setPreviewImage(img)}
+                                          alt="shot"
+                                          className="w-14 h-11 object-cover rounded-lg border border-slate-300 cursor-zoom-in"
+                                        />
+                                      ))}
+                                      <label className="cursor-pointer w-7 h-7 rounded border border-dashed border-slate-300 flex items-center justify-center text-slate-400 hover:text-indigo-600">
+                                        <Plus size={12} />
+                                        <input
+                                          type="file"
+                                          accept="image/*"
+                                          multiple
+                                          className="hidden"
+                                          onChange={async (e) => {
+                                            const urls = await compressFilesList(e.target.files);
+                                            updateMeetingField(m, {
+                                              screenshots: [...(m.screenshots || []), ...urls],
+                                            });
+                                          }}
+                                        />
+                                      </label>
+                                    </div>
+                                  </td>
+                                  <td className="p-2 border-r border-slate-100">
+                                    <select
+                                      value={st}
+                                      onChange={(e) =>
                                         updateMeetingField(m, {
-                                          screenshots: [...(m.screenshots || []), ...urls],
+                                          status: e.target.value as MeetingStatus,
                                         })
-                                      )
-                                    }
-                                    className="align-top hover:bg-slate-50"
-                                  >
-                                    <td className="p-2 border-r border-slate-100 font-mono text-slate-600">
-                                      {m.date}
-                                    </td>
-                                    <td className="p-2 border-r border-slate-100 font-semibold text-slate-800">
-                                      {m.title}
-                                    </td>
-                                    <td className="p-2 border-r border-slate-100 text-slate-800 whitespace-pre-wrap">
-                                      {m.decisions}
-                                    </td>
-                                    <td className="p-2 border-r border-slate-100">
-                                      <div className="flex flex-wrap items-center gap-1.5">
-                                        {(m.screenshots || []).map((img, i) => (
-                                          <img
-                                            key={i}
-                                            src={img}
-                                            onClick={() => setPreviewImage(img)}
-                                            alt="shot"
-                                            className="w-14 h-11 object-cover rounded-lg border border-slate-300 cursor-zoom-in"
-                                          />
-                                        ))}
-                                        <label
-                                          title="Добавить фото или Ctrl+V"
-                                          className="cursor-pointer w-7 h-7 rounded border border-dashed border-slate-300 flex items-center justify-center text-slate-400 hover:text-indigo-600"
+                                      }
+                                      className={`w-full px-1.5 py-1 rounded-lg border font-bold text-[11px] ${meetingStatusBadgeClass(
+                                        st
+                                      )}`}
+                                    >
+                                      {MEETING_STATUSES.map((item) => (
+                                        <option
+                                          key={item || 'empty'}
+                                          value={item}
+                                          className="bg-white text-slate-900"
                                         >
-                                          <Plus size={12} />
-                                          <input
-                                            type="file"
-                                            accept="image/*"
-                                            multiple
-                                            className="hidden"
-                                            onChange={async (e) => {
-                                              const urls = await compressFilesList(e.target.files);
-                                              updateMeetingField(m, {
-                                                screenshots: [...(m.screenshots || []), ...urls],
-                                              });
-                                            }}
-                                          />
-                                        </label>
-                                      </div>
-                                    </td>
-                                    <td className="p-2 border-r border-slate-100">
-                                      <select
-                                        value={st}
-                                        onChange={(e) =>
-                                          updateMeetingField(m, {
-                                            status: e.target.value as MeetingStatus,
-                                          })
-                                        }
-                                        className={`w-full px-1.5 py-1 rounded-lg border font-bold text-[11px] ${meetingStatusBadgeClass(
-                                          st
-                                        )}`}
-                                      >
-                                        {MEETING_STATUSES.map((item) => (
-                                          <option key={item} value={item} className="bg-white text-slate-900">
-                                            {item}
-                                          </option>
-                                        ))}
-                                      </select>
-                                    </td>
-                                    <td className="p-2 border-r border-slate-100 text-slate-600 whitespace-pre-wrap">
-                                      {m.actionItems || '—'}
-                                    </td>
-                                    <td className="p-2 text-[11px] text-slate-600">
-                                      <div className="font-semibold">{m.createdByName || '—'}</div>
-                                      <div className="font-mono text-[10px] text-slate-400">
-                                        {m.createdDate || ''}
-                                      </div>
-                                    </td>
-                                  </tr>
-                                );
-                              })
-                            )}
+                                          {item === '' ? '—' : item}
+                                        </option>
+                                      ))}
+                                    </select>
+                                  </td>
+                                  <td className="p-2 border-r border-slate-100 text-slate-600 whitespace-pre-wrap">
+                                    {m.actionItems || '—'}
+                                  </td>
+                                  <td className="p-2 text-[11px] text-slate-600">
+                                    <div className="font-semibold">{m.createdByName || '—'}</div>
+                                    <div className="font-mono text-[10px] text-slate-400">
+                                      {m.createdDate || ''}
+                                    </div>
+                                  </td>
+                                </tr>
+                              );
+                            })}
                           </tbody>
                         </table>
                       </div>
