@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import {
   Layers,
   Calendar as CalendarIcon,
@@ -65,6 +65,32 @@ import {
   createDefaultProjectSections,
 } from './components/ProjectChecklistTable';
 
+// Поле, автоматически подстраивающее высоту под многострочный текст без полос прокрутки
+interface AutoResizeTextareaProps extends React.TextareaHTMLAttributes<HTMLTextAreaElement> {
+  value: string;
+}
+
+const AutoResizeTextarea: React.FC<AutoResizeTextareaProps> = ({ value, className = '', ...rest }) => {
+  const ref = useRef<HTMLTextAreaElement | null>(null);
+
+  useEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    el.style.height = 'auto';
+    el.style.height = `${el.scrollHeight}px`;
+  }, [value]);
+
+  return (
+    <textarea
+      ref={ref}
+      rows={1}
+      value={value}
+      className={`resize-none overflow-hidden leading-snug ${className}`}
+      {...rest}
+    />
+  );
+};
+
 export interface ChecklistItem {
   id: string;
   text: string;
@@ -118,6 +144,28 @@ export interface MeetingRecord {
   createdDate?: string;
   createdAt: string;
 }
+
+interface MeetingsColumnFilters {
+  proj: string;
+  date: string;
+  title: string;
+  decisions: string;
+  hasImg: 'all' | 'yes' | 'no';
+  status: 'all' | MeetingStatus;
+  comment: string;
+  author: string;
+}
+
+const DEFAULT_MEETINGS_FILTERS: MeetingsColumnFilters = {
+  proj: 'all',
+  date: '',
+  title: '',
+  decisions: '',
+  hasImg: 'all',
+  status: 'all',
+  comment: '',
+  author: '',
+};
 
 const PROJECT_STAGES: ProjectStageCode[] = ['SR', 'H', 'TR', 'H(TR)', 'WR', 'W(WR)'];
 const CAD_ENVS: ProjectCadEnv[] = ['AutoCAD', 'Revit', 'Revit BIM'];
@@ -308,7 +356,7 @@ export function App() {
   const [remNote, setRemNote] = useState('');
   const [remScreenshots, setRemScreenshots] = useState<string[]>([]);
 
-  // Форма и фильтры по всем столбцам таблицы Встреч
+  // Форма добавления Встреч
   const [mDate, setMDate] = useState(todayFormatted());
   const [mProjId, setMProjId] = useState('');
   const [mTitle, setMTitle] = useState('Плановая встреча');
@@ -317,14 +365,63 @@ export function App() {
   const [mStatus, setMStatus] = useState<MeetingStatus>('в работе');
   const [mScreenshots, setMScreenshots] = useState<string[]>([]);
 
-  const [colFilterProj, setColFilterProj] = useState('');
-  const [colFilterDate, setColFilterDate] = useState('');
-  const [colFilterTitle, setColFilterTitle] = useState('');
-  const [colFilterDecisions, setColFilterDecisions] = useState('');
-  const [colFilterHasImg, setColFilterHasImg] = useState<'all' | 'yes' | 'no'>('all');
-  const [colFilterStatus, setColFilterStatus] = useState<'all' | MeetingStatus>('all');
-  const [colFilterComment, setColFilterComment] = useState('');
-  const [colFilterAuthor, setColFilterAuthor] = useState('');
+  // Персональные фильтры по всем столбцам таблицы Встреч (изолированы по firebaseUid)
+  const [meetingFilters, setMeetingFilters] = useState<MeetingsColumnFilters>(
+    DEFAULT_MEETINGS_FILTERS
+  );
+  const [filtersLoadedForUid, setFiltersLoadedForUid] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!firebaseUid) {
+      setMeetingFilters(DEFAULT_MEETINGS_FILTERS);
+      setFiltersLoadedForUid(null);
+      return;
+    }
+    try {
+      const storageKey = `sup_meetings_filters_${firebaseUid}`;
+      const raw = localStorage.getItem(storageKey);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        setMeetingFilters({
+          ...DEFAULT_MEETINGS_FILTERS,
+          ...parsed,
+        });
+      } else {
+        setMeetingFilters(DEFAULT_MEETINGS_FILTERS);
+      }
+    } catch {
+      setMeetingFilters(DEFAULT_MEETINGS_FILTERS);
+    }
+    setFiltersLoadedForUid(firebaseUid);
+  }, [firebaseUid]);
+
+  const updateMeetingFilter = <K extends keyof MeetingsColumnFilters>(
+    key: K,
+    value: MeetingsColumnFilters[K]
+  ) => {
+    setMeetingFilters((prev) => {
+      const next = { ...prev, [key]: value };
+      if (firebaseUid && filtersLoadedForUid === firebaseUid) {
+        try {
+          localStorage.setItem(`sup_meetings_filters_${firebaseUid}`, JSON.stringify(next));
+        } catch {
+          // ignore storage quota errors
+        }
+      }
+      return next;
+    });
+  };
+
+  const resetMeetingFilters = () => {
+    setMeetingFilters(DEFAULT_MEETINGS_FILTERS);
+    if (firebaseUid) {
+      try {
+        localStorage.removeItem(`sup_meetings_filters_${firebaseUid}`);
+      } catch {
+        // ignore
+      }
+    }
+  };
 
   const actorLabel = useMemo(() => {
     if (!currentUser) return '';
@@ -505,49 +602,88 @@ export function App() {
     [projects, selectedProjectId]
   );
 
+  const hasActiveMeetingFilters = useMemo(() => {
+    return (
+      meetingFilters.proj !== 'all' ||
+      meetingFilters.date.trim() !== '' ||
+      meetingFilters.title.trim() !== '' ||
+      meetingFilters.decisions.trim() !== '' ||
+      meetingFilters.hasImg !== 'all' ||
+      meetingFilters.status !== 'all' ||
+      meetingFilters.comment.trim() !== '' ||
+      meetingFilters.author.trim() !== ''
+    );
+  }, [meetingFilters]);
+
   const filteredMeetings = useMemo(() => {
     return meetings.filter((m) => {
       const st = normalizeMeetingStatus(m);
-      if (colFilterProj && !(m.projectNum || '').toLowerCase().includes(colFilterProj.toLowerCase()))
-        return false;
-      if (colFilterDate && !(m.date || '').toLowerCase().includes(colFilterDate.toLowerCase()))
-        return false;
-      if (colFilterTitle && !(m.title || '').toLowerCase().includes(colFilterTitle.toLowerCase()))
-        return false;
+
+      // Фильтр по проекту
+      if (meetingFilters.proj === 'none') {
+        if (m.projectId || m.projectNum) return false;
+      } else if (meetingFilters.proj !== 'all') {
+        const matchedById = m.projectId === meetingFilters.proj;
+        const projObj = projects.find((p) => p.id === meetingFilters.proj);
+        const matchedByNum = projObj ? m.projectNum === projObj.number : false;
+        if (!matchedById && !matchedByNum) return false;
+      }
+
+      // Фильтр по дате встречи
       if (
-        colFilterDecisions &&
-        !(m.decisions || '').toLowerCase().includes(colFilterDecisions.toLowerCase())
-      )
+        meetingFilters.date.trim() &&
+        !(m.date || '').toLowerCase().includes(meetingFilters.date.trim().toLowerCase())
+      ) {
         return false;
+      }
+
+      // Фильтр по краткому описанию
+      if (
+        meetingFilters.title.trim() &&
+        !(m.title || '').toLowerCase().includes(meetingFilters.title.trim().toLowerCase())
+      ) {
+        return false;
+      }
+
+      // Фильтр по "Что надо исправить"
+      if (
+        meetingFilters.decisions.trim() &&
+        !(m.decisions || '').toLowerCase().includes(meetingFilters.decisions.trim().toLowerCase())
+      ) {
+        return false;
+      }
+
+      // Фильтр по картинкам
       const hasShots = (m.screenshots || []).length > 0;
-      if (colFilterHasImg === 'yes' && !hasShots) return false;
-      if (colFilterHasImg === 'no' && hasShots) return false;
-      if (colFilterStatus !== 'all' && st !== colFilterStatus) return false;
+      if (meetingFilters.hasImg === 'yes' && !hasShots) return false;
+      if (meetingFilters.hasImg === 'no' && hasShots) return false;
+
+      // Фильтр по статусу
+      if (meetingFilters.status !== 'all' && st !== meetingFilters.status) return false;
+
+      // Фильтр по комментариям
       if (
-        colFilterComment &&
-        !(m.actionItems || '').toLowerCase().includes(colFilterComment.toLowerCase())
-      )
+        meetingFilters.comment.trim() &&
+        !(m.actionItems || '').toLowerCase().includes(meetingFilters.comment.trim().toLowerCase())
+      ) {
         return false;
-      if (
-        colFilterAuthor &&
-        !`${m.createdByName || ''} ${m.createdDate || ''}`
-          .toLowerCase()
-          .includes(colFilterAuthor.toLowerCase())
-      )
-        return false;
+      }
+
+      // Фильтр по автору / дате создания
+      if (meetingFilters.author.trim()) {
+        const createdFallback = m.createdAt
+          ? new Date(m.createdAt).toLocaleDateString('en-GB')
+          : '';
+        const authorHaystack = `${m.createdByName || ''} ${m.createdDate || createdFallback}`
+          .toLowerCase();
+        if (!authorHaystack.includes(meetingFilters.author.trim().toLowerCase())) {
+          return false;
+        }
+      }
+
       return true;
     });
-  }, [
-    meetings,
-    colFilterProj,
-    colFilterDate,
-    colFilterTitle,
-    colFilterDecisions,
-    colFilterHasImg,
-    colFilterStatus,
-    colFilterComment,
-    colFilterAuthor,
-  ]);
+  }, [meetings, meetingFilters, projects]);
 
   const activeProjectTasks = useMemo(
     () =>
@@ -683,7 +819,6 @@ export function App() {
     }
   };
 
-  // Добавление и обновление замечаний по проекту (из табличной строки)
   const handleAddProjectRemark = async () => {
     if (!activeProject || !remDescription.trim()) return;
     const resolvedAuthor = (remAuthorEdited ? remAuthor : actorLabel).trim() || actorLabel;
@@ -1154,7 +1289,7 @@ export function App() {
                 </span>
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5">
+              <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5 items-start">
                 <div className="sm:col-span-2">
                   <label className="block text-[11px] font-semibold text-slate-500 mb-1">
                     № проекта
@@ -1200,15 +1335,20 @@ export function App() {
 
                 <div className="sm:col-span-3">
                   <label className="block text-[11px] font-semibold text-slate-500 mb-1">
-                    Что надо исправить
+                    Что надо исправить (Shift+Enter — новая строка)
                   </label>
-                  <input
-                    type="text"
+                  <AutoResizeTextarea
                     required
                     value={mDecisions}
                     onChange={(e) => setMDecisions(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' && !e.shiftKey) {
+                        e.preventDefault();
+                        handleCreateMeeting(e);
+                      }
+                    }}
                     placeholder="Описание замечания / решения..."
-                    className="w-full px-2.5 py-1.5 border border-slate-300 rounded-xl"
+                    className="w-full px-2.5 py-1.5 border border-slate-300 rounded-xl min-h-[34px]"
                   />
                 </div>
 
@@ -1233,12 +1373,11 @@ export function App() {
                   <label className="block text-[11px] font-semibold text-slate-500 mb-1">
                     Комментарии
                   </label>
-                  <input
-                    type="text"
+                  <AutoResizeTextarea
                     value={mActionItems}
                     onChange={(e) => setMActionItems(e.target.value)}
                     placeholder="Примечание..."
-                    className="w-full px-2.5 py-1.5 border border-slate-300 rounded-xl"
+                    className="w-full px-2.5 py-1.5 border border-slate-300 rounded-xl min-h-[34px]"
                   />
                 </div>
               </div>
@@ -1288,36 +1427,26 @@ export function App() {
               </div>
             </form>
 
-            {/* Таблица встреч */}
+            {/* Таблица встреч с персональными фильтрами по всем колонкам */}
             <div className="bg-white rounded-2xl border border-slate-200/90 shadow-xs overflow-x-auto">
-              <div className="px-4 py-2.5 bg-slate-50 border-b border-slate-200 flex items-center justify-between">
-                <span className="font-bold text-slate-700 flex items-center gap-1.5">
-                  <Filter size={13} className="text-indigo-600" />
-                  Журнал встреч ({filteredMeetings.length} из {meetings.length})
-                </span>
-                {(colFilterProj ||
-                  colFilterDate ||
-                  colFilterTitle ||
-                  colFilterDecisions ||
-                  colFilterHasImg !== 'all' ||
-                  colFilterStatus !== 'all' ||
-                  colFilterComment ||
-                  colFilterAuthor) && (
+              <div className="px-4 py-2.5 bg-slate-50 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <span className="font-bold text-slate-700 flex items-center gap-1.5">
+                    <Filter size={13} className="text-indigo-600" />
+                    Журнал встреч ({filteredMeetings.length} из {meetings.length})
+                  </span>
+                  <span className="text-[11px] text-slate-400">
+                    • Фильтры сохраняются индивидуально для {actorLabel}
+                  </span>
+                </div>
+
+                {hasActiveMeetingFilters && (
                   <button
                     type="button"
-                    onClick={() => {
-                      setColFilterProj('');
-                      setColFilterDate('');
-                      setColFilterTitle('');
-                      setColFilterDecisions('');
-                      setColFilterHasImg('all');
-                      setColFilterStatus('all');
-                      setColFilterComment('');
-                      setColFilterAuthor('');
-                    }}
+                    onClick={resetMeetingFilters}
                     className="text-rose-600 hover:underline font-semibold text-[11px]"
                   >
-                    Сбросить фильтры столбцов
+                    Сбросить мои фильтры
                   </button>
                 )}
               </div>
@@ -1325,58 +1454,84 @@ export function App() {
               <table className="w-full text-left border-collapse">
                 <thead>
                   <tr className="bg-slate-900 text-white text-[11px] uppercase">
-                    <th className="p-2.5 border-r border-slate-700 w-28">№ проекта</th>
+                    <th className="p-2.5 border-r border-slate-700 w-32">№ проекта</th>
                     <th className="p-2.5 border-r border-slate-700 w-28">Дата</th>
                     <th className="p-2.5 border-r border-slate-700 min-w-[150px]">Краткое описание</th>
-                    <th className="p-2.5 border-r border-slate-700 min-w-[230px]">Что надо исправить</th>
+                    <th className="p-2.5 border-r border-slate-700 min-w-[260px]">Что надо исправить</th>
                     <th className="p-2.5 border-r border-slate-700 min-w-[180px]">Картинки (Ctrl+V)</th>
                     <th className="p-2.5 border-r border-slate-700 w-40">Статус</th>
-                    <th className="p-2.5 border-r border-slate-700 min-w-[170px]">Комментарии</th>
+                    <th className="p-2.5 border-r border-slate-700 min-w-[190px]">Комментарии</th>
                     <th className="p-2.5 border-r border-slate-700 min-w-[140px]">Добавил / Дата</th>
                     <th className="p-2.5 text-center w-10">×</th>
                   </tr>
                   <tr className="bg-slate-100 border-b border-slate-300 text-[11px]">
                     <th className="p-1.5 border-r border-slate-200">
-                      <input
-                        type="text"
-                        value={colFilterProj}
-                        onChange={(e) => setColFilterProj(e.target.value)}
-                        placeholder="Фильтр..."
-                        className="w-full px-1.5 py-1 bg-white border border-slate-300 rounded font-normal text-slate-800"
-                      />
+                      <select
+                        value={meetingFilters.proj}
+                        onChange={(e) => updateMeetingFilter('proj', e.target.value)}
+                        className={`w-full px-1.5 py-1 border rounded font-normal text-slate-800 ${
+                          meetingFilters.proj !== 'all'
+                            ? 'bg-indigo-50 border-indigo-400 font-semibold'
+                            : 'bg-white border-slate-300'
+                        }`}
+                      >
+                        <option value="all">Все проекты</option>
+                        <option value="none">— Общие (без №) —</option>
+                        {projects.map((p) => (
+                          <option key={p.id} value={p.id}>
+                            #{p.number} — {p.name}
+                          </option>
+                        ))}
+                      </select>
                     </th>
                     <th className="p-1.5 border-r border-slate-200">
                       <input
                         type="text"
-                        value={colFilterDate}
-                        onChange={(e) => setColFilterDate(e.target.value)}
+                        value={meetingFilters.date}
+                        onChange={(e) => updateMeetingFilter('date', e.target.value)}
                         placeholder="Дата..."
-                        className="w-full px-1.5 py-1 bg-white border border-slate-300 rounded font-normal text-slate-800"
+                        className={`w-full px-1.5 py-1 border rounded font-normal text-slate-800 ${
+                          meetingFilters.date
+                            ? 'bg-indigo-50 border-indigo-400 font-semibold'
+                            : 'bg-white border-slate-300'
+                        }`}
                       />
                     </th>
                     <th className="p-1.5 border-r border-slate-200">
                       <input
                         type="text"
-                        value={colFilterTitle}
-                        onChange={(e) => setColFilterTitle(e.target.value)}
+                        value={meetingFilters.title}
+                        onChange={(e) => updateMeetingFilter('title', e.target.value)}
                         placeholder="Описание..."
-                        className="w-full px-1.5 py-1 bg-white border border-slate-300 rounded font-normal text-slate-800"
+                        className={`w-full px-1.5 py-1 border rounded font-normal text-slate-800 ${
+                          meetingFilters.title
+                            ? 'bg-indigo-50 border-indigo-400 font-semibold'
+                            : 'bg-white border-slate-300'
+                        }`}
                       />
                     </th>
                     <th className="p-1.5 border-r border-slate-200">
                       <input
                         type="text"
-                        value={colFilterDecisions}
-                        onChange={(e) => setColFilterDecisions(e.target.value)}
-                        placeholder="Поиск..."
-                        className="w-full px-1.5 py-1 bg-white border border-slate-300 rounded font-normal text-slate-800"
+                        value={meetingFilters.decisions}
+                        onChange={(e) => updateMeetingFilter('decisions', e.target.value)}
+                        placeholder="Поиск по тексту..."
+                        className={`w-full px-1.5 py-1 border rounded font-normal text-slate-800 ${
+                          meetingFilters.decisions
+                            ? 'bg-indigo-50 border-indigo-400 font-semibold'
+                            : 'bg-white border-slate-300'
+                        }`}
                       />
                     </th>
                     <th className="p-1.5 border-r border-slate-200">
                       <select
-                        value={colFilterHasImg}
-                        onChange={(e) => setColFilterHasImg(e.target.value as any)}
-                        className="w-full px-1.5 py-1 bg-white border border-slate-300 rounded font-normal text-slate-800"
+                        value={meetingFilters.hasImg}
+                        onChange={(e) => updateMeetingFilter('hasImg', e.target.value as any)}
+                        className={`w-full px-1.5 py-1 border rounded font-normal text-slate-800 ${
+                          meetingFilters.hasImg !== 'all'
+                            ? 'bg-indigo-50 border-indigo-400 font-semibold'
+                            : 'bg-white border-slate-300'
+                        }`}
                       >
                         <option value="all">Все</option>
                         <option value="yes">С картинкой</option>
@@ -1385,9 +1540,13 @@ export function App() {
                     </th>
                     <th className="p-1.5 border-r border-slate-200">
                       <select
-                        value={colFilterStatus}
-                        onChange={(e) => setColFilterStatus(e.target.value as any)}
-                        className="w-full px-1.5 py-1 bg-white border border-slate-300 rounded font-normal text-slate-800"
+                        value={meetingFilters.status}
+                        onChange={(e) => updateMeetingFilter('status', e.target.value as any)}
+                        className={`w-full px-1.5 py-1 border rounded font-normal text-slate-800 ${
+                          meetingFilters.status !== 'all'
+                            ? 'bg-indigo-50 border-indigo-400 font-semibold'
+                            : 'bg-white border-slate-300'
+                        }`}
                       >
                         <option value="all">Все статусы</option>
                         {MEETING_STATUSES.map((st) => (
@@ -1400,19 +1559,27 @@ export function App() {
                     <th className="p-1.5 border-r border-slate-200">
                       <input
                         type="text"
-                        value={colFilterComment}
-                        onChange={(e) => setColFilterComment(e.target.value)}
+                        value={meetingFilters.comment}
+                        onChange={(e) => updateMeetingFilter('comment', e.target.value)}
                         placeholder="Коммент..."
-                        className="w-full px-1.5 py-1 bg-white border border-slate-300 rounded font-normal text-slate-800"
+                        className={`w-full px-1.5 py-1 border rounded font-normal text-slate-800 ${
+                          meetingFilters.comment
+                            ? 'bg-indigo-50 border-indigo-400 font-semibold'
+                            : 'bg-white border-slate-300'
+                        }`}
                       />
                     </th>
                     <th className="p-1.5 border-r border-slate-200">
                       <input
                         type="text"
-                        value={colFilterAuthor}
-                        onChange={(e) => setColFilterAuthor(e.target.value)}
+                        value={meetingFilters.author}
+                        onChange={(e) => updateMeetingFilter('author', e.target.value)}
                         placeholder="Автор / дата..."
-                        className="w-full px-1.5 py-1 bg-white border border-slate-300 rounded font-normal text-slate-800"
+                        className={`w-full px-1.5 py-1 border rounded font-normal text-slate-800 ${
+                          meetingFilters.author
+                            ? 'bg-indigo-50 border-indigo-400 font-semibold'
+                            : 'bg-white border-slate-300'
+                        }`}
                       />
                     </th>
                     <th className="p-1.5" />
@@ -1486,11 +1653,10 @@ export function App() {
                           </td>
 
                           <td className="p-2 border-r border-slate-100">
-                            <textarea
-                              rows={2}
-                              value={m.decisions}
+                            <AutoResizeTextarea
+                              value={m.decisions || ''}
                               onChange={(e) => updateMeetingField(m, { decisions: e.target.value })}
-                              className="w-full bg-transparent border border-transparent hover:border-slate-300 focus:bg-white focus:border-indigo-500 rounded-lg p-1 text-slate-800"
+                              className="w-full bg-transparent border border-transparent hover:border-slate-300 focus:bg-white focus:border-indigo-500 rounded-lg p-1.5 text-slate-800 whitespace-pre-wrap"
                             />
                           </td>
 
@@ -1566,12 +1732,11 @@ export function App() {
                           </td>
 
                           <td className="p-2 border-r border-slate-100">
-                            <textarea
-                              rows={2}
+                            <AutoResizeTextarea
                               value={m.actionItems || ''}
                               onChange={(e) => updateMeetingField(m, { actionItems: e.target.value })}
                               placeholder="Комментарий..."
-                              className="w-full bg-transparent border border-transparent hover:border-slate-300 focus:bg-white focus:border-indigo-500 rounded-lg p-1 text-slate-600"
+                              className="w-full bg-transparent border border-transparent hover:border-slate-300 focus:bg-white focus:border-indigo-500 rounded-lg p-1.5 text-slate-600 whitespace-pre-wrap"
                             />
                           </td>
 
@@ -2100,7 +2265,6 @@ export function App() {
                                 +
                               </td>
 
-                              {/* Кто добавил (автоматически подставляется имя пользователя, можно править) */}
                               <td className="p-1.5 border-r border-indigo-100">
                                 <input
                                   type="text"
@@ -2113,7 +2277,6 @@ export function App() {
                                 />
                               </td>
 
-                              {/* Дата */}
                               <td className="p-1.5 border-r border-indigo-100">
                                 <input
                                   type="text"
@@ -2123,7 +2286,6 @@ export function App() {
                                 />
                               </td>
 
-                              {/* Ревизия */}
                               <td className="p-1.5 border-r border-indigo-100">
                                 <input
                                   type="text"
@@ -2134,7 +2296,6 @@ export function App() {
                                 />
                               </td>
 
-                              {/* К кому (показываются только выбранные + кнопка выбора) */}
                               <td className="p-1.5 border-r border-indigo-100 relative">
                                 <div className="flex flex-wrap items-center gap-1">
                                   {remConsultants.map((c) => (
@@ -2202,10 +2363,8 @@ export function App() {
                                 )}
                               </td>
 
-                              {/* Описание замечания */}
                               <td className="p-1.5 border-r border-indigo-100">
-                                <textarea
-                                  rows={2}
+                                <AutoResizeTextarea
                                   value={remDescription}
                                   onChange={(e) => setRemDescription(e.target.value)}
                                   onKeyDown={(e) => {
@@ -2215,11 +2374,10 @@ export function App() {
                                     }
                                   }}
                                   placeholder="Введите замечание..."
-                                  className="w-full p-1.5 bg-white border border-indigo-200 rounded-lg"
+                                  className="w-full p-1.5 bg-white border border-indigo-200 rounded-lg min-h-[34px]"
                                 />
                               </td>
 
-                              {/* Скриншот */}
                               <td className="p-1.5 border-r border-indigo-100">
                                 <div className="flex flex-wrap items-center gap-1">
                                   {remScreenshots.map((src, i) => (
@@ -2262,18 +2420,15 @@ export function App() {
                                 </div>
                               </td>
 
-                              {/* Примечание */}
                               <td className="p-1.5 border-r border-indigo-100">
-                                <textarea
-                                  rows={2}
+                                <AutoResizeTextarea
                                   value={remNote}
                                   onChange={(e) => setRemNote(e.target.value)}
                                   placeholder="Этаж, ось..."
-                                  className="w-full p-1.5 bg-white border border-indigo-200 rounded-lg"
+                                  className="w-full p-1.5 bg-white border border-indigo-200 rounded-lg min-h-[34px]"
                                 />
                               </td>
 
-                              {/* Статус + кнопка Добавить */}
                               <td colSpan={6} className="p-1.5 align-middle">
                                 <div className="flex items-center gap-2">
                                   <span className="px-2 py-1 rounded-lg bg-sky-100 text-sky-800 border border-sky-200 font-bold text-[11px]">
@@ -2305,7 +2460,6 @@ export function App() {
                                     {idx + 1}
                                   </td>
 
-                                  {/* Кто добавил (с возможностью корректировки) */}
                                   <td className="p-2 border-r border-slate-100">
                                     <input
                                       type="text"
@@ -2317,7 +2471,6 @@ export function App() {
                                     />
                                   </td>
 
-                                  {/* Дата */}
                                   <td className="p-2 border-r border-slate-100">
                                     <input
                                       type="text"
@@ -2329,7 +2482,6 @@ export function App() {
                                     />
                                   </td>
 
-                                  {/* Ревизия */}
                                   <td className="p-2 border-r border-slate-100">
                                     <input
                                       type="text"
@@ -2342,7 +2494,6 @@ export function App() {
                                     />
                                   </td>
 
-                                  {/* К кому — видны ТОЛЬКО выбранные консультанты */}
                                   <td className="p-2 border-r border-slate-100">
                                     <div className="flex flex-wrap items-center gap-1">
                                       {(rem.consultants || []).map((c) => (
@@ -2418,19 +2569,16 @@ export function App() {
                                     )}
                                   </td>
 
-                                  {/* Описание замечания */}
                                   <td className="p-2 border-r border-slate-100">
-                                    <textarea
-                                      rows={2}
-                                      value={rem.description}
+                                    <AutoResizeTextarea
+                                      value={rem.description || ''}
                                       onChange={(e) =>
                                         updateProjectRemark(rem.id, { description: e.target.value })
                                       }
-                                      className="w-full p-1 bg-transparent border border-transparent hover:border-slate-300 focus:bg-white rounded"
+                                      className="w-full p-1.5 bg-transparent border border-transparent hover:border-slate-300 focus:bg-white rounded whitespace-pre-wrap"
                                     />
                                   </td>
 
-                                  {/* Скриншот */}
                                   <td
                                     onPaste={(e) =>
                                       handlePasteImages(e, (urls) =>
@@ -2486,19 +2634,16 @@ export function App() {
                                     </div>
                                   </td>
 
-                                  {/* Примечание */}
                                   <td className="p-2 border-r border-slate-100">
-                                    <textarea
-                                      rows={2}
-                                      value={rem.note}
+                                    <AutoResizeTextarea
+                                      value={rem.note || ''}
                                       onChange={(e) =>
                                         updateProjectRemark(rem.id, { note: e.target.value })
                                       }
-                                      className="w-full p-1 bg-transparent border border-transparent hover:border-slate-300 focus:bg-white rounded text-slate-600"
+                                      className="w-full p-1.5 bg-transparent border border-transparent hover:border-slate-300 focus:bg-white rounded text-slate-600 whitespace-pre-wrap"
                                     />
                                   </td>
 
-                                  {/* Статус */}
                                   <td className="p-2 border-r border-slate-100">
                                     <select
                                       value={rem.status}
@@ -2528,7 +2673,6 @@ export function App() {
                                     </select>
                                   </td>
 
-                                  {/* Дата отправки */}
                                   <td className="p-2 border-r border-slate-100">
                                     <input
                                       type="text"
@@ -2541,20 +2685,17 @@ export function App() {
                                     />
                                   </td>
 
-                                  {/* Ответ */}
                                   <td className="p-2 border-r border-slate-100">
-                                    <textarea
-                                      rows={2}
-                                      value={rem.replyText}
+                                    <AutoResizeTextarea
+                                      value={rem.replyText || ''}
                                       onChange={(e) =>
                                         updateProjectRemark(rem.id, { replyText: e.target.value })
                                       }
                                       placeholder="Текст ответа..."
-                                      className="w-full p-1 bg-transparent border border-transparent hover:border-slate-300 focus:bg-white rounded"
+                                      className="w-full p-1.5 bg-transparent border border-transparent hover:border-slate-300 focus:bg-white rounded whitespace-pre-wrap"
                                     />
                                   </td>
 
-                                  {/* Дата ответа */}
                                   <td className="p-2 border-r border-slate-100">
                                     <input
                                       type="text"
@@ -2567,7 +2708,6 @@ export function App() {
                                     />
                                   </td>
 
-                                  {/* Скриншот ответа */}
                                   <td
                                     onPaste={(e) =>
                                       handlePasteImages(e, (urls) =>
@@ -2716,7 +2856,7 @@ export function App() {
                         <div className="font-bold text-slate-800">
                           Добавить запись встречи по #{activeProject.number} (Ctrl+V для фото)
                         </div>
-                        <div className="grid grid-cols-1 sm:grid-cols-5 gap-2">
+                        <div className="grid grid-cols-1 sm:grid-cols-5 gap-2 items-start">
                           <input
                             type="text"
                             value={mDate}
@@ -2730,13 +2870,12 @@ export function App() {
                             placeholder="Краткое описание"
                             className="px-2.5 py-1.5 bg-white border border-slate-300 rounded-xl"
                           />
-                          <input
-                            type="text"
+                          <AutoResizeTextarea
                             required
                             value={mDecisions}
                             onChange={(e) => setMDecisions(e.target.value)}
                             placeholder="Что надо исправить..."
-                            className="sm:col-span-2 px-2.5 py-1.5 bg-white border border-slate-300 rounded-xl"
+                            className="sm:col-span-2 px-2.5 py-1.5 bg-white border border-slate-300 rounded-xl min-h-[34px]"
                           />
                           <button
                             type="submit"
@@ -2753,10 +2892,10 @@ export function App() {
                             <tr className="bg-slate-900 text-white text-[10px] uppercase">
                               <th className="p-2 border-r border-slate-700 w-24">Дата</th>
                               <th className="p-2 border-r border-slate-700 min-w-[140px]">Описание</th>
-                              <th className="p-2 border-r border-slate-700 min-w-[200px]">Что надо исправить</th>
+                              <th className="p-2 border-r border-slate-700 min-w-[230px]">Что надо исправить</th>
                               <th className="p-2 border-r border-slate-700 min-w-[170px]">Скриншоты</th>
                               <th className="p-2 border-r border-slate-700 w-36">Статус</th>
-                              <th className="p-2 border-r border-slate-700 min-w-[140px]">Комментарии</th>
+                              <th className="p-2 border-r border-slate-700 min-w-[160px]">Комментарии</th>
                               <th className="p-2 min-w-[120px]">Добавил / Дата</th>
                             </tr>
                           </thead>
@@ -2788,7 +2927,7 @@ export function App() {
                                     <td className="p-2 border-r border-slate-100 font-semibold text-slate-800">
                                       {m.title}
                                     </td>
-                                    <td className="p-2 border-r border-slate-100 text-slate-800">
+                                    <td className="p-2 border-r border-slate-100 text-slate-800 whitespace-pre-wrap">
                                       {m.decisions}
                                     </td>
                                     <td className="p-2 border-r border-slate-100">
@@ -2841,7 +2980,7 @@ export function App() {
                                         ))}
                                       </select>
                                     </td>
-                                    <td className="p-2 border-r border-slate-100 text-slate-600">
+                                    <td className="p-2 border-r border-slate-100 text-slate-600 whitespace-pre-wrap">
                                       {m.actionItems || '—'}
                                     </td>
                                     <td className="p-2 text-[11px] text-slate-600">
